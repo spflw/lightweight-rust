@@ -1,0 +1,50 @@
+name: Build Rust Lightweight for Windows x64
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.13.17'
+          architecture: x64
+          check-latest: false
+      - name: Build locked sources for Windows x64
+        shell: pwsh
+        run: |
+          rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --manifest-path rust/Cargo.toml --release --locked --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify the executable with a local mock and stage checksums
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $PWD 'rust/target/x86_64-pc-windows-msvc/release/lightweight.exe'
+          $bash = Join-Path $env:ProgramFiles 'Git/bin/bash.exe'
+          python -I -B scripts/smoke-cli.py --edition lightweight --expect-pe --exe $exe --bash $bash
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'netcrawler-lightweight-rust-windows-x64')
+          $filename = 'lightweight-rust-windows-x64.exe'
+          Copy-Item $exe (Join-Path $dir $filename)
+          Copy-Item -Path 'LICENSE','THIRD_PARTY_NOTICES.md' -Destination $dir
+          $digest = (Get-FileHash -Algorithm SHA256 (Join-Path $dir $filename)).Hash.ToLowerInvariant()
+          "$digest  $filename" | Set-Content -Encoding ascii (Join-Path $dir 'SHA256SUMS.txt')
+      - name: Retain the checked build in this run only (no release)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: netcrawler-lightweight-rust-windows-x64
+          path: ${{ runner.temp }}/netcrawler-lightweight-rust-windows-x64/
+          if-no-files-found: error
+          retention-days: 7
