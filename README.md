@@ -3,7 +3,7 @@
 Lightweight gives smaller models a focused prompt and structured read, edit, write, find, grep and image tools alongside Bash.
 
 This workspace builds one console executable, `lightweight`. It is a standalone source export from the
-[FreeHand](https://github.com/microsoft/FreeHand) fork, not a desktop app or a published release.
+[FreeHand](https://github.com/microsoft/FreeHand) fork, not a desktop app.
 
 ## Build and run
 
@@ -19,6 +19,15 @@ Open `/connect` to configure a provider or `/models` (Alt+P) to choose one of it
 pair for new chats. Changing providers in a current chat requires an explicit history-sharing decision; a
 cross-protocol switch shares only the visible conversation text on the next prompt. Shell commands run with
 your permissions. Use trusted workspaces.
+
+## macOS (Apple Silicon) and Linux (x86_64)
+
+The manual [macOS and Linux workflow](.github/workflows/build-unix-native.yml) builds this edition
+with locked Rust dependencies, archives the actual license and copyright notices, and exercises the
+extracted CLI with a loopback model, Bash command, and session resume before retaining an artifact.
+The workflow does not create GitHub Releases. macOS binaries are ad-hoc signed, not notarized. The
+Linux build is for glibc-based distros, not for Alpine Linux. The artifact includes observed platform
+requirements, its source commit, and a SHA-256 checksum.
 
 ## Windows x64
 

@@ -133,7 +133,7 @@ def notice_text(path):
         return raw.decode("latin-1")
 
 
-def emit(output, packages):
+def emit(output, packages, *, include_nsis=True):
     with output.open("x", encoding="utf-8", newline="\n") as file:
         def put(*args):
             print(*args, file=file)
@@ -141,8 +141,9 @@ def emit(output, packages):
         put("Includes build dependencies and alternate upstream terms as a conservative superset.")
         put("Project and embedded asset attribution: LICENSE and THIRD_PARTY_NOTICES.md.")
         put("Rust standard library: RUST-STANDARD-LIBRARY-COPYRIGHT.html, copied from the exact toolchain.")
-        put("NSIS bootstrap, compression and included plugins: NSIS-COPYING.txt.")
-        put("No system DLL or Git for Windows is bundled.")
+        if include_nsis:
+            put("NSIS bootstrap, compression and included plugins: NSIS-COPYING.txt.")
+        put("No operating system libraries, Bash or Git are bundled.")
         put()
         put(f"{len(packages)} crates from crates.io emitted compiler-artifact records for this build.")
         put()
@@ -173,9 +174,10 @@ def main():
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--workspace", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--without-nsis", action="store_true", help="omit NSIS attribution for standalone Unix archives")
     args = parser.parse_args()
     packages = parse_build(args.cargo_log, args.binary.resolve(strict=True), args.workspace.resolve(strict=True))
-    emit(args.out, packages)
+    emit(args.out, packages, include_nsis=not args.without_nsis)
     print(f"Collected full notices for {len(packages)} actual Cargo build inputs.")
 
 
