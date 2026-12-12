@@ -13,6 +13,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $phase = 40
+$smokeDetail = 0
 try {
     $userIdentity = [Security.Principal.WindowsIdentity]::GetCurrent()
     try {
@@ -49,14 +50,55 @@ try {
     function Get-Sha256([string]$Path) {
         return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
     }
+    # Inspect only disposable fixture paths, no profile directories or raw ACLs.
+    function Fixture-AclCode([string]$Path) {
+        try {
+            $item = Get-Item -LiteralPath $Path
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return 2 }
+            $acl = Get-Acl -LiteralPath $Path
+            $raw = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
+            if ($null -eq $raw.Owner -or $raw.Owner.Value -cne $ExpectedSid) { return 1 }
+            if ($null -eq $raw.DiscretionaryAcl) { return 2 }
+            foreach ($ace in $raw.DiscretionaryAcl) {
+                if (($ace.AceFlags -band [Security.AccessControl.AceFlags]::InheritOnly) -or
+                    $ace.AceType -eq [Security.AccessControl.AceType]::AccessDenied) { continue }
+                if ($ace.AceType -ne [Security.AccessControl.AceType]::AccessAllowed -or
+                    $ace.SecurityIdentifier.Value -notin @($ExpectedSid, 'S-1-5-18', 'S-1-5-32-544')) {
+                    return 2
+                }
+            }
+            return 0
+        } catch { return 3 }
+    }
+
     function Run-OfflineApp([string]$Exe, [string]$Subdir) {
         # Use this protected, named-SID scratch DACL, not CPython's special
         # Owner Rights mode=0700 Windows temp DACL. The child creates the app's
         # home and session files itself with its real standard-user owner.
         $fixture = Join-Path $Scratch $Subdir
         New-Item -ItemType Directory -Path $fixture | Out-Null
-        & $Python -I -B (Join-Path $PSScriptRoot 'smoke-cli.py') --edition $edition --expect-pe --exe $Exe --bash $Bash --fixture-root $fixture
-        if ($LASTEXITCODE -ne 0) { throw "The $Subdir executable failed the offline CLI, Git Bash, or resume smoke." }
+        & $Python -I -B (Join-Path $PSScriptRoot 'smoke-cli.py') --edition $edition --expect-pe --exe $Exe --bash $Bash --fixture-root $fixture --ci-status
+        $result = $LASTEXITCODE
+        if ($result -ne 0) {
+            # Check ACL evidence only after a failed test and never affect a passing run.
+            if ($result -ge 64 -and $result -lt 208) {
+                $aclCode = 0
+                if (($result - 64) % 8 -in @(3, 4)) {
+                    $aclCode = Fixture-AclCode $fixture
+                    $home = Join-Path $fixture 'isolated-home'
+                    if ($aclCode -eq 0) {
+                        try {
+                            if (Test-Path -LiteralPath $home) {
+                                $homeAcl = Fixture-AclCode $home
+                                $aclCode = if ($homeAcl -eq 0) { 8 } else { $homeAcl + 3 }
+                            } else { $aclCode = 7 }
+                        } catch { $aclCode = 6 }
+                    }
+                }
+                $script:smokeDetail = $result * 10 + $aclCode
+            }
+            throw 'The offline executable smoke failed.'
+        }
     }
 
     $phase = 42
@@ -112,5 +154,11 @@ try {
             } catch { Write-Warning 'Cleanup uninstall failed; this disposable user will be deleted.' }
         }
     }
-} catch { exit $phase }
+} catch {
+    if ($smokeDetail -ne 0 -and $phase -in @(42, 45)) {
+        $base = if ($phase -eq 42) { 100000 } else { 200000 }
+        exit ($base + $smokeDetail)
+    }
+    exit $phase
+}
 exit 0

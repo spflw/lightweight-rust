@@ -41,6 +41,10 @@ $childResults = @{
     '47' = 'preserve-user-data'
 }
 
+$smokeStages = @('input-paths', 'pe-header', 'workspace-version', 'fixture-root', 'fixture-environment', 'app-version', 'app-help', 'initial-connections', 'isolated-home', 'loopback-fixture', 'pinned-connection', 'first-turn', 'session-state', 'resume', 'request-contract', 'edition-tools', 'bash-canary', 'same-session')
+$smokeKinds = @('assertion-or-unclassified', 'process-launch', 'deadline', 'access-denied', 'private-windows-path', 'unexpected-exit', 'windows-bash-job', 'loopback-not-reached')
+$smokeAcls = @('acl-not-inspected', 'scratch-owner', 'scratch-dacl', 'scratch-acl-unreadable', 'home-owner', 'home-dacl', 'home-acl-unreadable', 'home-not-created', 'scratch-and-home-match')
+
 function Restrict-Folder([string]$Path, [string]$Grant) {
     & $icacls $Path '/inheritance:r' '/grant:r' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' $Grant 2>$null |
         Out-Null
@@ -125,6 +129,24 @@ try {
     $code = [string]$child.ExitCode
     $stage = 'unexpected-child-result'
     if ($childResults.ContainsKey($code)) { $stage = $childResults[$code] }
+    $probe = $child.ExitCode
+    $label = $null
+    if ($probe -ge 100640 -and $probe -lt 102080) {
+        $label = 'native-standalone-cli'
+        $detail = $probe - 100000
+    } elseif ($probe -ge 200640 -and $probe -lt 202080) {
+        $label = 'native-installed-cli'
+        $detail = $probe - 200000
+    }
+    if ($label) {
+        $aclIndex = $detail % 10
+        $ordinal = [int][Math]::Floor($detail / 10) - 64
+        $kindIndex = $ordinal % 8
+        $stepIndex = [int][Math]::Floor($ordinal / 8)
+        if ($aclIndex -lt $smokeAcls.Count) {
+            $stage = $label + ': ' + $smokeStages[$stepIndex] + '/' + $smokeKinds[$kindIndex] + '/' + $smokeAcls[$aclIndex]
+        }
+    }
     $success = $code -ceq '0'
 } catch {
     $success = $false
