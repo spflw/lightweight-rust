@@ -45,6 +45,8 @@ $smokeStages = @('input-paths', 'pe-header', 'workspace-version', 'fixture-root'
 $smokeKinds = @('assertion-or-unclassified', 'process-launch', 'deadline', 'access-denied', 'private-windows-path', 'unexpected-exit', 'windows-bash-job', 'loopback-not-reached')
 $smokeAcls = @('acl-not-inspected', 'scratch-owner', 'scratch-dacl', 'scratch-acl-unreadable', 'home-owner', 'home-dacl', 'home-acl-unreadable', 'home-not-created', 'scratch-and-home-match')
 
+$launchStages = @('create-smoke-fixture', 'unreadable-native-payload', 'unreadable-git-bash', 'unreadable-test-python', 'unreadable-smoke-script', 'unreadable-fixture-manifest', 'python-spawn-missing', 'python-spawn-denied', 'python-spawn-failed', 'python-deadline', 'python-output-drain', 'python-loader-rejected', 'python-version-or-stdlib-bootstrap', 'python-smoke-entry-arguments', 'python-unrecognized-smoke-exit', 'python-process-cleanup')
+
 function Restrict-Folder([string]$Path, [string]$Grant) {
     & $icacls $Path '/inheritance:r' '/grant:r' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' $Grant 2>$null |
         Out-Null
@@ -53,7 +55,9 @@ function Restrict-Folder([string]$Path, [string]$Grant) {
 
 try {
     if (Test-Path -LiteralPath $root) { throw 'Probe path already exists.' }
-    $python = (Get-Command python.exe -CommandType Application).Source
+    $stage = 'locate-pinned-test-python'
+    $python = [IO.Path]::GetFullPath((Get-Command python.exe -CommandType Application).Source)
+    if (-not [IO.File]::Exists($python)) { throw 'The test Python executable is unavailable.' }
     $knownBash = (Resolve-Path -LiteralPath $Bash).Path
     $bytes = [Security.Cryptography.RandomNumberGenerator]::GetBytes(32)
     try {
@@ -146,6 +150,11 @@ try {
         if ($aclIndex -lt $smokeAcls.Count) {
             $stage = $label + ': ' + $smokeStages[$stepIndex] + '/' + $smokeKinds[$kindIndex] + '/' + $smokeAcls[$aclIndex]
         }
+    }
+    if ($probe -gt 103000 -and $probe -le (103000 + $launchStages.Count)) {
+        $stage = 'native-standalone-cli: ' + $launchStages[$probe - 103001]
+    } elseif ($probe -gt 203000 -and $probe -le (203000 + $launchStages.Count)) {
+        $stage = 'native-installed-cli: ' + $launchStages[$probe - 203001]
     }
     $success = $code -ceq '0'
 } catch {

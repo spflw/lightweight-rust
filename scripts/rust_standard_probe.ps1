@@ -71,31 +71,112 @@ try {
         } catch { return 3 }
     }
 
+    function Require-SmokeInput([string]$Path, [int]$Detail) {
+        $script:smokeDetail = $Detail
+        if (-not [IO.Path]::IsPathFullyQualified($Path)) { throw 'Expected an absolute fixture input.' }
+        $inputFile = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+        try {
+            if ($inputFile.Length -eq 0) { throw 'A required offline fixture input is empty.' }
+        } finally { $inputFile.Dispose() }
+    }
+
+    function Invoke-SmokePython([string]$Interpreter, [string]$Working,
+                                [string[]]$PythonArguments, [int]$TimeoutMillis) {
+        $script:smokeDetail = 3009
+        $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
+        $startInfo.FileName = $Interpreter
+        $startInfo.WorkingDirectory = $Working
+        $startInfo.UseShellExecute = $false
+        $startInfo.CreateNoWindow = $true
+        $startInfo.RedirectStandardOutput = $true
+        $startInfo.RedirectStandardError = $true
+        foreach ($arg in $PythonArguments) { $startInfo.ArgumentList.Add($arg) }
+        $pythonProcess = $null
+        try {
+            try { $pythonProcess = [System.Diagnostics.Process]::Start($startInfo) }
+            catch {
+                $cause = $_.Exception.GetBaseException()
+                if ($cause -is [ComponentModel.Win32Exception]) {
+                    switch ($cause.NativeErrorCode) {
+                        { $_ -in @(2, 3) } { $script:smokeDetail = 3007; break }
+                        5 { $script:smokeDetail = 3008; break }
+                    }
+                }
+                throw 'Could not start the exact offline Python.'
+            }
+            if ($null -eq $pythonProcess) { throw 'The offline Python process was not created.' }
+            $script:smokeDetail = 3011
+            $stdout = $pythonProcess.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null, 4096)
+            $stderr = $pythonProcess.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null, 4096)
+            $script:smokeDetail = 3010
+            if (-not $pythonProcess.WaitForExit($TimeoutMillis)) { throw 'Offline Python timed out.' }
+            $script:smokeDetail = 3011
+            if (-not $stdout.Wait(5000) -or -not $stderr.Wait(5000)) { throw 'Offline Python output did not close.' }
+            $result = $pythonProcess.ExitCode
+            if ($result -in @(-1073741515, -1073741701, -1073741502)) {
+                $script:smokeDetail = 3012
+                throw 'Windows rejected the offline Python image or its required libraries.'
+            }
+            return $result
+        } finally {
+            if ($pythonProcess) {
+                try {
+                    if (-not $pythonProcess.HasExited) {
+                        $pythonProcess.Kill($true)
+                        if (-not $pythonProcess.WaitForExit(15000)) { throw 'Offline Python did not stop.' }
+                    }
+                } catch {
+                    $script:smokeDetail = 3016
+                    throw 'Could not clean up the offline Python process.'
+                } finally { $pythonProcess.Dispose() }
+            }
+        }
+    }
+
     function Run-OfflineApp([string]$Exe, [string]$Subdir) {
         # Use this protected, named-SID scratch DACL, not CPython's special
         # Owner Rights mode=0700 Windows temp DACL. The child creates the app's
         # home and session files itself with its real standard-user owner.
+        $script:smokeDetail = 3001
         $fixture = Join-Path $Scratch $Subdir
         New-Item -ItemType Directory -Path $fixture | Out-Null
-        & $Python -I -B (Join-Path $PSScriptRoot 'smoke-cli.py') --edition $edition --expect-pe --exe $Exe --bash $Bash --fixture-root $fixture --ci-status
-        $result = $LASTEXITCODE
+        $smokeScript = Join-Path $PSScriptRoot 'smoke-cli.py'
+        $fixtureManifest = Join-Path (Split-Path $PSScriptRoot -Parent) 'rust/Cargo.toml'
+        Require-SmokeInput $Exe 3002
+        Require-SmokeInput $Bash 3003
+        Require-SmokeInput $Python 3004
+        Require-SmokeInput $smokeScript 3005
+        Require-SmokeInput $fixtureManifest 3006
+        $bootstrap = 'import sys, struct, json, ssl, subprocess, tempfile, tomllib; sys.exit(0 if sys.version_info[:3] == (3, 13, 17) and struct.calcsize("P") == 8 else 1)'
+        $bootstrapExit = Invoke-SmokePython $Python $Scratch @('-I', '-B', '-c', $bootstrap) 10000
+        if ($bootstrapExit -ne 0) {
+            $script:smokeDetail = 3013
+            throw 'The pinned Python native fixture did not initialize.'
+        }
+        $arguments = @('-I', '-B', $smokeScript, '--edition', $edition, '--expect-pe',
+                       '--exe', $Exe, '--bash', $Bash, '--fixture-root', $fixture, '--ci-status')
+        $result = Invoke-SmokePython $Python $Scratch $arguments 200000
+        $script:smokeDetail = 0
         if ($result -ne 0) {
             # Check ACL evidence only after a failed test and never affect a passing run.
             if ($result -ge 64 -and $result -lt 208) {
+                $script:smokeDetail = $result * 10
                 $aclCode = 0
                 if (($result - 64) % 8 -in @(3, 4)) {
                     $aclCode = Fixture-AclCode $fixture
-                    $home = Join-Path $fixture 'isolated-home'
+                    $fixtureAppHome = Join-Path $fixture 'isolated-home'
                     if ($aclCode -eq 0) {
                         try {
-                            if (Test-Path -LiteralPath $home) {
-                                $homeAcl = Fixture-AclCode $home
+                            if (Test-Path -LiteralPath $fixtureAppHome) {
+                                $homeAcl = Fixture-AclCode $fixtureAppHome
                                 $aclCode = if ($homeAcl -eq 0) { 8 } else { $homeAcl + 3 }
                             } else { $aclCode = 7 }
                         } catch { $aclCode = 6 }
                     }
                 }
                 $script:smokeDetail = $result * 10 + $aclCode
+            } else {
+                $script:smokeDetail = if ($result -eq 2) { 3014 } else { 3015 }
             }
             throw 'The offline executable smoke failed.'
         }
