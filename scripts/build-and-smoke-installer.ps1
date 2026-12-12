@@ -25,17 +25,7 @@ $appName = "$edition.exe"
 $setupName = "$edition-rust-windows-x64-setup.exe"
 $dest = Join-Path $out $setupName
 $checksumFile = Join-Path $out 'SHA256SUMS.txt'
-$local = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
-$programs = [Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
-if (-not $local -or -not $programs) { throw 'The Windows user profile folders are unavailable.' }
-$installDir = Join-Path $local "Programs\FreeHand\$title Rust"
-$installExe = Join-Path $installDir $appName
-$uninstallExe = Join-Path $installDir 'Uninstall.exe'
-$shortcut = Join-Path $programs "FreeHand $title (Rust).lnk"
-$registry = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\FreeHand.$title.Rust"
-foreach ($path in @($installDir, $shortcut, $registry, $dest)) {
-    if (Test-Path -LiteralPath $path) { throw "Native acceptance requires a fresh runner. Already exists: $path" }
-}
+if (Test-Path -LiteralPath $dest) { throw 'Refusing to overwrite an existing setup artifact.' }
 if (-not (Test-Path -LiteralPath $checksumFile -PathType Leaf)) {
     throw 'Expected portable executable checksums before setup packaging.'
 }
@@ -71,14 +61,8 @@ $payload = Join-Path $work 'payload'
 $tool = Join-Path $work 'nsis'
 $zip = Join-Path $work 'nsis-3.13.zip'
 $setup = Join-Path $work $setupName
-$unknownFile = Join-Path $installDir ("keep-" + [Guid]::NewGuid().ToString('N') + ".txt")
-$configHome = Join-Path $work 'private-app-home'
-$config = Join-Path $configHome 'config.json'
-$homeVar = $edition.ToUpperInvariant() + '_HOME'
-$oldHome = [Environment]::GetEnvironmentVariable($homeVar, 'Process')
 $oldNsisDir = [Environment]::GetEnvironmentVariable('NSISDIR', 'Process')
-$beganInstall = $false
-New-Item -ItemType Directory -Path $work, $payload, $configHome | Out-Null
+New-Item -ItemType Directory -Path $work, $payload | Out-Null
 try {
     # Use the exact official Unicode Windows build, without installing NSIS
     # globally or relying on whichever version the runner image bundles.
@@ -123,56 +107,16 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'MakeNSIS failed.' }
     Assert-Bootstrap $setup
 
-    # No real model service, credentials, or profile configuration.
-    [Environment]::SetEnvironmentVariable($homeVar, $configHome, 'Process')
-    Set-Content -LiteralPath $config -Encoding ascii -Value '{"keep":"uninstaller fixture"}'
-    $configDigest = Get-Sha256 $config
-    $beganInstall = $true
-    $process = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
-    if ($process.ExitCode -ne 0) { throw "Quiet install exited $($process.ExitCode)." }
-    foreach ($path in @($installExe, $uninstallExe, $shortcut, $registry)) {
-        if (-not (Test-Path -LiteralPath $path)) { throw "Quiet install didn't create $path" }
-    }
-    if ((Get-ItemProperty -LiteralPath $registry).InstallLocation -ne $installDir) {
-        throw 'Uninstall registry entry has the wrong per-user path.'
-    }
-    if ((Get-Sha256 $installExe) -ne (Get-Sha256 $sourceExe)) { throw 'Installed binary differs from the verified payload.' }
-    foreach ($name in @('LICENSE','THIRD_PARTY_NOTICES.md','RUST-THIRD-PARTY-NOTICES.txt','RUST-STANDARD-LIBRARY-COPYRIGHT.html','NSIS-COPYING.txt')) {
-        if ((Get-Sha256 (Join-Path $installDir $name)) -ne (Get-Sha256 (Join-Path $payload $name))) {
-            throw "Installed notice differs from the verified input: $name"
-        }
-    }
-    & python -I -B (Join-Path $PSScriptRoot 'smoke-cli.py') --edition $edition --expect-pe --exe $installExe --bash $gitBash
-    if ($LASTEXITCODE -ne 0) { throw 'Installed CLI failed local Git Bash, model mock or resume smoke.' }
-
-    # Also prove removal doesn't recurse into files it didn't install.
-    Set-Content -LiteralPath $unknownFile -Encoding ascii -Value 'unrelated file preserved by uninstaller'
-    $unknownDigest = Get-Sha256 $unknownFile
-    $process = Start-Process -FilePath $uninstallExe -ArgumentList '/S' -Wait -PassThru
-    if ($process.ExitCode -ne 0) { throw "Quiet uninstall exited $($process.ExitCode)." }
-    foreach ($path in @($installExe, $uninstallExe, $shortcut, $registry)) {
-        if (Test-Path -LiteralPath $path) { throw "Quiet uninstall left a setup-owned entry: $path" }
-    }
-    if ((Get-Sha256 $config) -ne $configDigest -or (Get-Sha256 $unknownFile) -ne $unknownDigest) {
-        throw 'Uninstaller changed a user-data or unrelated file.'
-    }
-    Remove-Item -LiteralPath $unknownFile
-    [System.IO.Directory]::Delete($installDir)
+    # Both the standalone binary and the installed copy run under a genuine,
+    # separate standard Users account. The elevated build never runs the CLI.
+    & (Join-Path $PSScriptRoot 'run_windows_standard_user.ps1') -Edition $edition -Binary $sourceExe -Setup $setup -Bash $gitBash -Payload $payload
 
     # Move setup into the Actions artifact only after native verification.
     Copy-Item -LiteralPath $setup -Destination $dest
     Copy-Item -LiteralPath $noticePath, $runtimePath, (Join-Path $payload 'NSIS-COPYING.txt') -Destination $out
     "$(Get-Sha256 $dest)  $setupName" | Add-Content -LiteralPath $checksumFile -Encoding ascii
-    Write-Host "$($title): native setup, packaged app loopback and resume, and uninstall passed."
+    Write-Host "$($title): standalone and installed CLI, quiet setup and uninstall passed under the standard account."
 } finally {
-    # Attempt cleanup only for the fresh install we explicitly started.
-    if ($beganInstall -and (Test-Path -LiteralPath $uninstallExe -PathType Leaf)) {
-        try {
-            Start-Process -FilePath $uninstallExe -ArgumentList '/S' -Wait | Out-Null
-        } catch { Write-Warning 'Cleanup uninstall failed; this job uses a disposable runner.' }
-    }
-    if (Test-Path -LiteralPath $unknownFile -PathType Leaf) { Remove-Item -LiteralPath $unknownFile }
-    [Environment]::SetEnvironmentVariable($homeVar, $oldHome, 'Process')
     [Environment]::SetEnvironmentVariable('NSISDIR', $oldNsisDir, 'Process')
     Remove-Item -LiteralPath $work -Recurse -Force
 }

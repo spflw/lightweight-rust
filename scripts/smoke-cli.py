@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -99,9 +100,13 @@ def env_for(root, home, edition, bash):
             f"{edition.upper()}_HOME": str(home), "TERM": "dumb"}
 
 
-def smoke(exe, edition, version, bash):
-    with tempfile.TemporaryDirectory(prefix="netcrawler-cli-smoke-") as directory:
-        root = Path(directory)
+def smoke(exe, edition, version, bash, fixture_root=None):
+    with ExitStack() as stack:
+        if fixture_root is not None:
+            root = fixture_root.resolve(strict=True)
+            check(root.is_dir() and not any(root.iterdir()), "Expected an empty, private smoke fixture directory")
+        else:
+            root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="netcrawler-cli-smoke-")))
         work, home = root / "fresh project", root / "isolated-home"
         work.mkdir()
         env = env_for(root, home, edition, bash)
@@ -155,13 +160,14 @@ def main():
     parser.add_argument("--edition", choices=["darkmode", "lightweight"], required=True)
     parser.add_argument("--bash", type=Path, required=True)
     parser.add_argument("--expect-pe", action="store_true")
+    parser.add_argument("--fixture-root", type=Path, help="empty fixture-owned root with inherited private ACL")
     args = parser.parse_args()
     exe, bash = args.exe.resolve(strict=True), args.bash.resolve(strict=True)
     if args.expect_pe:
         verify_pe(exe)
     manifest = Path(__file__).resolve().parents[1] / "rust" / "Cargo.toml"
     version = tomllib.loads(manifest.read_text(encoding="utf-8"))["workspace"]["package"]["version"]
-    smoke(exe, args.edition, version, bash)
+    smoke(exe, args.edition, version, bash, args.fixture_root)
     print(f"{args.edition} {version}: local shell and resume smoke passed")
 
 
