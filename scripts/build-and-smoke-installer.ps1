@@ -122,7 +122,26 @@ try {
     Copy-Item -LiteralPath $stdCopyright -Destination $runtimePath
     $size = [int][Math]::Ceiling(((Get-ChildItem -LiteralPath $payload -File | Measure-Object -Property Length -Sum).Sum) / 1024)
     $template = Join-Path $PSScriptRoot 'windows-installer.nsi'
-    & $compiler '/WX' '/V2' "/DAPP_EDITION=$edition" "/DAPP_TITLE=$title" "/DAPP_EXE=$appName" "/DAPP_VERSION=$buildVersion" "/DAPP_KIB=$size" "/DPAYLOAD_DIR=$payload" "/DSETUP_EXE=$setup" $template
+    # Give native MakeNSIS complete host paths without mixing path separators.
+    $inputs = [ordered]@{
+        PAYLOAD_APP = $payloadExe
+        PAYLOAD_LICENSE = (Join-Path $payload 'LICENSE')
+        PAYLOAD_PROJECT_NOTICE = (Join-Path $payload 'THIRD_PARTY_NOTICES.md')
+        PAYLOAD_RUST_NOTICE = $noticePath
+        PAYLOAD_RUST_STD = $runtimePath
+        PAYLOAD_NSIS_NOTICE = (Join-Path $payload 'NSIS-COPYING.txt')
+    }
+    $makeArgs = @('/WX', '/V2', "/DAPP_EDITION=$edition", "/DAPP_TITLE=$title", "/DAPP_EXE=$appName",
+                  "/DAPP_VERSION=$buildVersion", "/DAPP_KIB=$size", "/DSETUP_EXE=$setup")
+    foreach ($key in $inputs.Keys) {
+        $file = Get-Item -LiteralPath $inputs[$key] -ErrorAction SilentlyContinue
+        if ($null -eq $file -or $file.PSIsContainer -or $file.Length -le 0) {
+            throw "Required setup payload was not staged: $key"
+        }
+        $makeArgs += "/D$key=$($file.FullName)"
+    }
+    if ((Get-Sha256 $payloadExe) -cne (Get-Sha256 $sourceExe)) { throw 'Staged setup payload differs from the native CLI.' }
+    & $compiler @makeArgs $template
     if ($LASTEXITCODE -ne 0) { throw 'MakeNSIS failed.' }
     Assert-Bootstrap $setup
 

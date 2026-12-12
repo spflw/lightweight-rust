@@ -26,8 +26,23 @@ ShowUninstDetails show
 !ifndef APP_KIB
   !error "Provide APP_KIB as an integer"
 !endif
-!ifndef PAYLOAD_DIR
-  !error "Provide PAYLOAD_DIR"
+!ifndef PAYLOAD_APP
+  !error "Provide the native absolute PAYLOAD_APP filename"
+!endif
+!ifndef PAYLOAD_LICENSE
+  !error "Provide the native absolute PAYLOAD_LICENSE filename"
+!endif
+!ifndef PAYLOAD_PROJECT_NOTICE
+  !error "Provide the native absolute PAYLOAD_PROJECT_NOTICE filename"
+!endif
+!ifndef PAYLOAD_RUST_NOTICE
+  !error "Provide the native absolute PAYLOAD_RUST_NOTICE filename"
+!endif
+!ifndef PAYLOAD_RUST_STD
+  !error "Provide the native absolute PAYLOAD_RUST_STD filename"
+!endif
+!ifndef PAYLOAD_NSIS_NOTICE
+  !error "Provide the native absolute PAYLOAD_NSIS_NOTICE filename"
 !endif
 !ifndef SETUP_EXE
   !error "Provide SETUP_EXE"
@@ -164,12 +179,12 @@ Section "Install ${PRODUCT}"
 
   ClearErrors
   SetOutPath "$INSTDIR"
-  File "${PAYLOAD_DIR}/${APP_EXE}"
-  File "${PAYLOAD_DIR}/LICENSE"
-  File "${PAYLOAD_DIR}/THIRD_PARTY_NOTICES.md"
-  File "${PAYLOAD_DIR}/RUST-THIRD-PARTY-NOTICES.txt"
-  File "${PAYLOAD_DIR}/RUST-STANDARD-LIBRARY-COPYRIGHT.html"
-  File "${PAYLOAD_DIR}/NSIS-COPYING.txt"
+  File "/oname=${APP_EXE}" "${PAYLOAD_APP}"
+  File "/oname=LICENSE" "${PAYLOAD_LICENSE}"
+  File "/oname=THIRD_PARTY_NOTICES.md" "${PAYLOAD_PROJECT_NOTICE}"
+  File "/oname=RUST-THIRD-PARTY-NOTICES.txt" "${PAYLOAD_RUST_NOTICE}"
+  File "/oname=RUST-STANDARD-LIBRARY-COPYRIGHT.html" "${PAYLOAD_RUST_STD}"
+  File "/oname=NSIS-COPYING.txt" "${PAYLOAD_NSIS_NOTICE}"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   IfErrors failed_files
 
