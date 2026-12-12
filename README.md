@@ -30,4 +30,4 @@ See [WINDOWS.md](WINDOWS.md) for the current validation status and known platfor
 ## Attribution
 
 Derived from Microsoft’s [FreeHand](https://github.com/microsoft/FreeHand). See [LICENSE](LICENSE) and
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[third-party notices](licenses/third-party.md).

@@ -38,7 +38,8 @@ jobs:
           $dir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'netcrawler-lightweight-rust-windows-x64')
           $filename = 'lightweight-rust-windows-x64.exe'
           Copy-Item $exe (Join-Path $dir $filename)
-          Copy-Item -Path 'LICENSE','THIRD_PARTY_NOTICES.md' -Destination $dir
+          Copy-Item -Path 'LICENSE' -Destination $dir
+          Copy-Item -Path 'licenses/third-party.md' -Destination (Join-Path $dir 'THIRD_PARTY_NOTICES.md')
           $digest = (Get-FileHash -Algorithm SHA256 (Join-Path $dir $filename)).Hash.ToLowerInvariant()
           "$digest  $filename" | Set-Content -Encoding ascii (Join-Path $dir 'SHA256SUMS.txt')
       - name: Retain the checked build in this run only (no release)
