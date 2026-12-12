@@ -66,10 +66,29 @@ New-Item -ItemType Directory -Path $work, $payload | Out-Null
 try {
     # Use the exact official Unicode Windows build, without installing NSIS
     # globally or relying on whichever version the runner image bundles.
-    $nsisUrl = 'https://downloads.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13.zip'
+    # Try independently hosted byte-identical copies; never change the publisher pin.
+    # A CDN can return an HTTP 200 landing page rather than a ZIP on a Windows runner.
     $nsisHash = 'ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8'
-    Invoke-WebRequest -Uri $nsisUrl -OutFile $zip -TimeoutSec 90 -MaximumRedirection 6
-    if ((Get-Sha256 $zip) -ne $nsisHash) { throw 'Official NSIS zip SHA-256 did not match.' }
+    $nsisSize = 2363925
+    $nsisUrls = @(
+        'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip',
+        'https://pilotfiber.dl.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13.zip',
+        'https://netix.dl.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13.zip'
+    )
+    $curl = Join-Path $env:SystemRoot 'System32/curl.exe'
+    $verifiedZip = $false
+    foreach ($url in $nsisUrls) {
+        Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+        try {
+            & $curl --disable --fail --silent --show-error --proto '=https' --proto-redir '=https' --location --max-redirs 6 --connect-timeout 8 --max-time 30 --max-filesize $nsisSize --output $zip $url 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $zip -PathType Leaf) -and
+                (Get-Item -LiteralPath $zip).Length -eq $nsisSize -and (Get-Sha256 $zip) -ceq $nsisHash) {
+                $verifiedZip = $true
+                break
+            }
+        } catch { } # Try the next source without printing unexpected response data.
+    }
+    if (-not $verifiedZip) { throw 'No NSIS 3.13 mirror returned the publisher-verified ZIP.' }
     Expand-Archive -LiteralPath $zip -DestinationPath $tool
     $nsis = @(Get-ChildItem -LiteralPath $tool -Filter 'makensis.exe' -File -Recurse |
         Where-Object { Test-Path -LiteralPath (Join-Path $_.DirectoryName 'Include/MUI2.nsh') -PathType Leaf })
