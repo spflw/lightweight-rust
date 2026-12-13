@@ -74,11 +74,38 @@ function Get-RefusedFixtureTokenCode {
         $id = [Security.Principal.WindowsIdentity]::GetCurrent()
         $buf = [Runtime.InteropServices.Marshal]::AllocHGlobal(256)
         try {
-            [object[]] $argsElevation = @($id.Token, [int]20, $buf, [int]256, [int]0)
-            if (-not [bool] $query.Invoke($null, $argsElevation)) { $elevation = 1 }
-            elseif ([int] $argsElevation[4] -ne 4) { $elevation = 2 }
-            elseif ([Runtime.InteropServices.Marshal]::ReadInt32($buf) -ne 0) { $elevation = 3 }
-            else { $elevation = 4 }
+            if (-not ('FreeHand.Fixture.RawV5Elevation4' -as [type])) {
+                Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+namespace FreeHand.Fixture {
+    public static class RawV5Elevation4 {
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetTokenInformation(IntPtr token, uint kind, IntPtr output,
+            uint length, out uint used);
+        public static int Describe(IntPtr token, IntPtr output) {
+            uint used;
+            if (!GetTokenInformation(token, 20, output, sizeof(uint), out used)) {
+                // Capture here, before any other interop, and return a bounded class only.
+                switch (Marshal.GetLastWin32Error()) {
+                    case 24:
+                    case 122: return 5; // buffer-size
+                    case 87: return 6; // invalid-parameter
+                    case 5: return 7; // access-denied
+                    case 6: return 8; // invalid-handle
+                    default: return 1; // query-failed, unspecified
+                }
+            }
+            if (used != sizeof(uint)) return 2;
+            return Marshal.ReadInt32(output) != 0 ? 3 : 4;
+        }
+    }
+}
+'@
+            }
+            $elevation = [FreeHand.Fixture.RawV5Elevation4]::Describe($id.Token, $buf)
         } catch { }
         try {
             [object[]] $argsIntegrity = @($id.Token, [int]25, $buf, [int]256, [int]0)

@@ -114,13 +114,13 @@ try {
     $stage = 'unexpected-child-result'
     $childCode = $child.ExitCode
     if ($phases.ContainsKey($childCode)) { $stage = $phases[$childCode] }
-    elseif ($Mode -ceq 'fixture' -and $childCode -ge 1000 -and $childCode -le 1144) {
+    elseif ($Mode -ceq 'fixture' -and $childCode -ge 1000 -and $childCode -le 1184) {
         $d = $childCode - 1000
         $w = [int] [Math]::Floor($d / 100)
         $e = [int] [Math]::Floor(($d % 100) / 10)
         $i = $d % 10
         $wLabels = @('medium-not-confirmed','medium-confirmed')
-        $eLabels = @('unavailable','query-failed','size-unexpected','reported-elevated','unelevated')
+        $eLabels = @('unavailable','query-failed','size-unexpected','reported-elevated','unelevated','buffer-size','invalid-parameter','access-denied','invalid-handle')
         $iLabels = @('unavailable','query-failed','layout-unexpected','not-medium','medium')
         if ($w -lt $wLabels.Length -and $e -lt $eLabels.Length -and $i -lt $iLabels.Length) {
             $stage = "token-whoami-$($wLabels[$w])-elevation-$($eLabels[$e])-integrity-$($iLabels[$i])"

@@ -174,7 +174,7 @@ namespace FreeHand.Install {
             IntPtr buffer = Marshal.AllocHGlobal(256);
             try {
                 int used;
-                if (!GetTokenInformation(token, 20, buffer, 256, out used) || used != 4 ||
+                if (!GetTokenInformation(token, 20, buffer, sizeof(uint), out used) || used != 4 ||
                     Marshal.ReadInt32(buffer) != 0) return false; // TokenElevation
                 if (!GetTokenInformation(token, 25, buffer, 256, out used)) return false; // TokenIntegrityLevel
                 IntPtr sid = Marshal.ReadIntPtr(buffer);
