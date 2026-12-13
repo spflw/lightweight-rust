@@ -87,7 +87,8 @@ Var SetupFailure
   System::Call 'kernel32::GetFileAttributesW(w "${Path}") i .r7'
   ${If} $7 != -1
     IntOp $8 $7 & 0x410
-    ${If} $8 != 0x10
+    ; IntOp renders decimal; use an integer comparison for the hex mask.
+    ${If} $8 <> 0x10
       MessageBox MB_OK|MB_ICONSTOP "Setup will not use this location because it is not an ordinary directory:$\r$\n${Path}" /SD IDOK
       SetErrorLevel ${Failure}
       Abort
