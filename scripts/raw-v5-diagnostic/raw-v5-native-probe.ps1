@@ -477,11 +477,55 @@ try {
 
     $phase = 86
     $badAcl = Join-Path $Scratch 'unsafe-acl'
-    New-PrivateInstallDirectory $badAcl $sid
-    $acl = Get-Acl -LiteralPath $badAcl
-    $builtinUsers = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
-    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($builtinUsers,'ReadAndExecute','Allow'))
-    Set-Acl -LiteralPath $badAcl -AclObject $acl
+    if ($Mode -ceq 'fixture' -and $HostMode -ceq 'ps7') {
+        # Create only the absent empty fixture, with the intended ACL already set.
+        Assert-PlainDirectory $Scratch
+        Must ($null -eq (Get-PlainAttributes $badAcl -MissingAllowed))
+        $dir = [IO.DirectoryInfo]::new($badAcl)
+        $security = [Security.AccessControl.DirectorySecurity]::new()
+        $security.SetOwner([Security.Principal.SecurityIdentifier]::new($sid))
+        $security.SetAccessRuleProtection($true, $false)
+        $allow = [Security.AccessControl.AccessControlType]::Allow
+        $inherit = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+        $noInherit = [Security.AccessControl.InheritanceFlags]::None
+        $propagate = [Security.AccessControl.PropagationFlags]::None
+        foreach ($trusted in @($sid,'S-1-5-18','S-1-5-32-544')) {
+            $trustSid = [Security.Principal.SecurityIdentifier]::new($trusted)
+            $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+                $trustSid, [Security.AccessControl.FileSystemRights]::FullControl, $inherit, $propagate, $allow))
+        }
+        $builtinUsers = [Security.Principal.SecurityIdentifier]::new([Security.Principal.WellKnownSidType]::BuiltinUsersSid, $null)
+        $read = [Security.AccessControl.FileSystemRights]::ReadAndExecute
+        $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($builtinUsers,$read,$noInherit,$propagate,$allow))
+        $phase = 94
+        [IO.FileSystemAclExtensions]::Create($dir, $security)
+        $phase = 95
+        Assert-PlainDirectory $badAcl
+        Must ([IO.Directory]::GetFileSystemEntries($badAcl).Count -eq 0)
+        $sections = [Security.AccessControl.AccessControlSections]'Owner, Access'
+        $actual = [IO.FileSystemAclExtensions]::GetAccessControl($dir, $sections)
+        $owner = $actual.GetOwner([Security.Principal.SecurityIdentifier])
+        Must ($null -ne $owner -and $owner.Value -ceq $sid -and $actual.AreAccessRulesProtected)
+        $seen = 0
+        $allowedRights = [int] $read -bor [int] [Security.AccessControl.FileSystemRights]::Synchronize
+        foreach ($ace in $actual.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier])) {
+            if ($ace.IdentityReference.Value -ceq $builtinUsers.Value) {
+                $rights = [int] $ace.FileSystemRights
+                Must ($ace.AccessControlType -eq $allow -and -not $ace.IsInherited -and
+                      $ace.InheritanceFlags -eq $noInherit -and $ace.PropagationFlags -eq $propagate -and
+                      ($rights -band [int] $read) -eq [int] $read -and
+                      ($rights -band (-bnot $allowedRights)) -eq 0)
+                $seen++
+            }
+        }
+        Must ($seen -eq 1)
+    } else {
+        New-PrivateInstallDirectory $badAcl $sid
+        $acl = Get-Acl -LiteralPath $badAcl
+        $builtinUsers = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($builtinUsers,'ReadAndExecute','Allow'))
+        Set-Acl -LiteralPath $badAcl -AclObject $acl
+    }
     $phase = 87
     Refuse { Assert-ManagedObject $badAcl $sid -Directory } 'shared|unknown'
     $phase = 88

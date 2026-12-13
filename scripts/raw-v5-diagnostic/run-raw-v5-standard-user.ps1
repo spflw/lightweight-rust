@@ -52,6 +52,8 @@ $phases = @{
     89 = 'fixture-hardlink-refusal-or-cleanup'
     90 = 'fixture-junction-preparation'
     91 = 'fixture-junction-refusal-or-cleanup'
+    94 = 'fixture-unsafe-acl-atomic-create'
+    95 = 'fixture-unsafe-acl-on-disk-readback'
 }
 $stage = 'prepare-disposable-runner'
 $nonce = [Guid]::NewGuid().ToString('N')
