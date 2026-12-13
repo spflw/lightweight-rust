@@ -1,19 +1,21 @@
 # Native installation and app smoke under the disposable, real standard account.
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName='Installer')]
 param(
     [Parameter(Mandatory)][ValidateSet('darkmode','lightweight')][string]$Edition,
     [Parameter(Mandatory)][string]$Binary,
-    [Parameter(Mandatory)][string]$Setup,
+    [Parameter(Mandatory, ParameterSetName='Installer')][string]$Setup,
     [Parameter(Mandatory)][string]$Bash,
     [Parameter(Mandatory)][string]$Python,
+    [Parameter(Mandatory, ParameterSetName='Standalone')][switch]$StandaloneOnly,
     [Parameter(Mandatory)][string]$Scratch,
-    [Parameter(Mandatory)][string]$Notices,
+    [Parameter(Mandatory, ParameterSetName='Installer')][string]$Notices,
     [Parameter(Mandatory)][string]$ExpectedSid
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $phase = 40
 $smokeDetail = 0
+$setupDetail = 0
 try {
     $userIdentity = [Security.Principal.WindowsIdentity]::GetCurrent()
     try {
@@ -50,6 +52,77 @@ try {
     function Get-Sha256([string]$Path) {
         return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
     }
+    # The setup stub does not fork an uninstall worker. Launch the exact file
+    # directly, rather than relying on ShellExecute in this fresh user's session.
+    function Invoke-QuietSetup([string]$Path) {
+        $script:setupDetail = 1
+        if (-not [IO.Path]::IsPathFullyQualified($Path)) { throw 'Expected an absolute quiet setup input.' }
+        $inputFile = [IO.File]::OpenRead($Path)
+        try {
+            if ($inputFile.Length -eq 0) { throw 'Quiet setup input is empty.' }
+        } finally { $inputFile.Dispose() }
+
+        $script:setupDetail = 2
+        $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
+        $startInfo.FileName = $Path
+        $startInfo.WorkingDirectory = $Scratch
+        $startInfo.UseShellExecute = $false
+        $startInfo.CreateNoWindow = $true
+        $startInfo.RedirectStandardOutput = $true
+        $startInfo.RedirectStandardError = $true
+        $startInfo.ArgumentList.Add('/S')
+        $process = $null
+        try {
+            try { $process = [System.Diagnostics.Process]::Start($startInfo) }
+            catch {
+                $cause = $_.Exception.GetBaseException()
+                if ($cause -is [ComponentModel.Win32Exception]) {
+                    switch ($cause.NativeErrorCode) {
+                        { $_ -in @(2, 3) } { $script:setupDetail = 3; break }
+                        5 { $script:setupDetail = 4; break }
+                        740 { $script:setupDetail = 5; break }
+                        { $_ -in @(126, 193, 216, 1114) } { $script:setupDetail = 6; break }
+                    }
+                }
+                throw 'Could not start the exact quiet setup.'
+            }
+            if ($null -eq $process) { throw 'The quiet setup process was not created.' }
+            $script:setupDetail = 8
+            $stdout = $process.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null, 4096)
+            $stderr = $process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null, 4096)
+            $script:setupDetail = 7
+            if (-not $process.WaitForExit(60000)) { throw 'Quiet setup timed out.' }
+            $script:setupDetail = 8
+            if (-not $stdout.Wait(5000) -or -not $stderr.Wait(5000)) { throw 'Quiet setup output did not close.' }
+            $result = $process.ExitCode
+            if ($result -ne 0) {
+                # Known NSIS defaults, Windows loader statuses and our fixed
+                # script codes only. Do not retain or print process output.
+                $script:setupDetail = switch ($result) {
+                    1 { 10 }
+                    2 { 11 }
+                    { $_ -in @(-1073741515, -1073741701, -1073741502) } { 6 }
+                    { $_ -ge 20 -and $_ -le 37 } { $_ }
+                    default { 12 }
+                }
+                throw 'Quiet setup returned a failure.'
+            }
+            $script:setupDetail = 0
+        } finally {
+            if ($process) {
+                try {
+                    if (-not $process.HasExited) {
+                        $process.Kill($true)
+                        if (-not $process.WaitForExit(15000)) { throw 'Quiet setup did not stop.' }
+                    }
+                } catch {
+                    $script:setupDetail = 9
+                    throw 'Could not clean up the quiet setup process.'
+                } finally { $process.Dispose() }
+            }
+        }
+    }
+
     # Inspect only disposable fixture paths, no profile directories or raw ACLs.
     function Fixture-AclCode([string]$Path) {
         try {
@@ -184,6 +257,7 @@ try {
 
     $phase = 42
     Run-OfflineApp $Binary 'standalone'
+    if ($StandaloneOnly) { exit 0 }
     $configHome = Join-Path $Scratch 'private-app-home'
     $config = Join-Path $configHome 'config.json'
     $homeVar = $edition.ToUpperInvariant() + '_HOME'
@@ -196,8 +270,7 @@ try {
     try {
         $phase = 43
         $beganInstall = $true
-        $process = Start-Process -FilePath $Setup -ArgumentList '/S' -Wait -PassThru
-        if ($process.ExitCode -ne 0) { throw "Quiet standard-user install exited $($process.ExitCode)." }
+        Invoke-QuietSetup $Setup
         $phase = 44
         foreach ($path in @($installExe, $uninstallExe, $shortcut, $registry)) {
             if (-not (Test-Path -LiteralPath $path)) { throw 'Quiet install did not create an expected per-user entry.' }
@@ -240,6 +313,7 @@ try {
         $base = if ($phase -eq 42) { 100000 } else { 200000 }
         exit ($base + $smokeDetail)
     }
+    if ($setupDetail -ne 0 -and $phase -eq 43) { exit (300000 + $setupDetail) }
     exit $phase
 }
 exit 0

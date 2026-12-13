@@ -1,12 +1,13 @@
 # Disposable GitHub-hosted runner fixture; no admin or account changes on a workstation.
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName='Installer')]
 param(
     [Parameter(Mandatory)][ValidateSet('darkmode','lightweight')][string]$Edition,
     [Parameter(Mandatory)][string]$Binary,
-    [Parameter(Mandatory)][string]$Setup,
+    [Parameter(Mandatory, ParameterSetName='Installer')][string]$Setup,
     [Parameter(Mandatory)][string]$Bash,
     [Parameter(Mandatory)][string]$Python,
-    [Parameter(Mandatory)][string]$Payload
+    [Parameter(Mandatory, ParameterSetName='Standalone')][switch]$StandaloneOnly,
+    [Parameter(Mandatory, ParameterSetName='Installer')][string]$Payload
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -31,7 +32,7 @@ $success = $false
 $cleanupProblem = $false
 $stage = 'prepare-disposable-account'
 $childResults = @{
-    '0' = 'standalone-install-resume-uninstall'
+    '0' = if ($StandaloneOnly) { 'standalone-cli-and-resume' } else { 'standalone-install-resume-uninstall' }
     '40' = 'verify-standard-user-token'
     '41' = 'load-disposable-profile'
     '42' = 'native-standalone-cli'
@@ -40,6 +41,23 @@ $childResults = @{
     '45' = 'native-installed-cli'
     '46' = 'quiet-standard-user-uninstall'
     '47' = 'preserve-user-data'
+}
+
+# Only known setup/spawn codes may appear in public job diagnostics.
+$setupStages = @{
+    1 = 'unreadable-setup-input'; 2 = 'setup-spawn-failed'; 3 = 'setup-spawn-missing'
+    4 = 'setup-spawn-denied'; 5 = 'setup-unexpected-elevation'; 6 = 'setup-loader-rejected'
+    7 = 'setup-deadline'; 8 = 'setup-output-drain'; 9 = 'setup-process-cleanup'
+    10 = 'setup-nsis-default-exit-1'; 11 = 'setup-nsis-default-abort'; 12 = 'setup-unrecognized-exit'
+    20 = 'setup-unsupported-windows'; 21 = 'setup-not-native-x64'
+    22 = 'setup-profile-not-ordinary'; 23 = 'setup-profile-unavailable'
+    24 = 'setup-mutex-unavailable'; 25 = 'setup-mutex-busy'
+    26 = 'setup-programs-not-ordinary'; 27 = 'setup-shared-root-not-ordinary'
+    28 = 'setup-destination-not-ordinary'; 29 = 'setup-destination-exists'
+    30 = 'setup-registration-exists'; 31 = 'setup-shortcut-exists'
+    32 = 'setup-create-shared-root'; 33 = 'setup-create-edition-directory'
+    34 = 'setup-write-payload'; 35 = 'setup-write-registry'
+    36 = 'setup-shortcut-appeared'; 37 = 'setup-write-shortcut'
 }
 
 $smokeStages = @('input-paths', 'pe-header', 'workspace-version', 'fixture-root', 'fixture-environment', 'app-version', 'app-help', 'initial-connections', 'isolated-home', 'loopback-fixture', 'pinned-connection', 'first-turn', 'session-state', 'resume', 'request-contract', 'edition-tools', 'bash-canary', 'same-session')
@@ -86,13 +104,17 @@ try {
     $original = Join-Path $source "$Edition.exe"
     $installer = Join-Path $source 'setup.exe'
     Copy-Item -LiteralPath $Binary -Destination $original
-    Copy-Item -LiteralPath $Setup -Destination $installer
-    $noticePath = Join-Path $source 'notices.json'
-    $expectedNotices = [ordered]@{}
-    foreach ($entry in @('LICENSE','THIRD_PARTY_NOTICES.md','RUST-THIRD-PARTY-NOTICES.txt','RUST-STANDARD-LIBRARY-COPYRIGHT.html','NSIS-COPYING.txt')) {
-        $expectedNotices[$entry] = (Get-FileHash -LiteralPath (Join-Path $Payload $entry) -Algorithm SHA256).Hash
+    $modeArgs = @('-StandaloneOnly')
+    if (-not $StandaloneOnly) {
+        Copy-Item -LiteralPath $Setup -Destination $installer
+        $noticePath = Join-Path $source 'notices.json'
+        $expectedNotices = [ordered]@{}
+        foreach ($entry in @('LICENSE','THIRD_PARTY_NOTICES.md','RUST-THIRD-PARTY-NOTICES.txt','RUST-STANDARD-LIBRARY-COPYRIGHT.html','NSIS-COPYING.txt')) {
+            $expectedNotices[$entry] = (Get-FileHash -LiteralPath (Join-Path $Payload $entry) -Algorithm SHA256).Hash
+        }
+        $expectedNotices | ConvertTo-Json -Compress | Set-Content -LiteralPath $noticePath -Encoding ascii
+        $modeArgs = @('-Setup', $installer, '-Notices', $noticePath)
     }
-    $expectedNotices | ConvertTo-Json -Compress | Set-Content -LiteralPath $noticePath -Encoding ascii
 
     $stage = 'configure-unprivileged-profile'
     $start = [System.Diagnostics.ProcessStartInfo]::new()
@@ -116,9 +138,10 @@ try {
     $start.Environment['TMP'] = $scratch
     $start.Environment['NO_PROXY'] = '127.0.0.1,localhost'
     $start.Environment['PYTHONUTF8'] = '1'
-    foreach ($arg in @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', (Join-Path $scripts 'rust_standard_probe.ps1'),
-                       '-Edition', $Edition, '-Binary', $original, '-Setup', $installer, '-Bash', $Bash,
-                       '-Python', $Python, '-Scratch', $scratch, '-Notices', $noticePath, '-ExpectedSid', $sid)) {
+    $probeArgs = @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', (Join-Path $scripts 'rust_standard_probe.ps1'),
+                   '-Edition', $Edition, '-Binary', $original, '-Bash', $Bash,
+                   '-Python', $Python, '-Scratch', $scratch, '-ExpectedSid', $sid) + $modeArgs
+    foreach ($arg in $probeArgs) {
         $start.ArgumentList.Add($arg)
     }
     $stage = 'launch-unprivileged-profile'
@@ -155,6 +178,9 @@ try {
         $stage = 'native-standalone-cli: ' + $launchStages[$probe - 103001]
     } elseif ($probe -gt 203000 -and $probe -le (203000 + $launchStages.Count)) {
         $stage = 'native-installed-cli: ' + $launchStages[$probe - 203001]
+    }
+    if ($probe -gt 300000 -and $probe -le 300037 -and $setupStages.ContainsKey($probe - 300000)) {
+        $stage = $childResults['43'] + ': ' + $setupStages[$probe - 300000]
     }
     $success = $code -ceq '0'
 } catch {

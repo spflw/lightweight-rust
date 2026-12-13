@@ -76,38 +76,45 @@ VIAddVersionKey /LANG=1033 "OriginalFilename" "${APP_EDITION}-rust-windows-x64-s
 !insertmacro MUI_LANGUAGE "English"
 
 Var SetupMutex
+Var SetupFailure
 
 ; Never install through junctions/symlinks in the two package-owned locations.
 ; On success, leave the original attributes in $7 (-1 for absent).
-!macro CheckDirectory Path
+; Fixed setup exit levels are decoded by the ordinary-user CI launcher.
+; The uninstaller keeps its original generic code; NSIS does not propagate
+; the temporary uninstall worker's code to its caller.
+!macro CheckDirectory Path Failure
   System::Call 'kernel32::GetFileAttributesW(w "${Path}") i .r7'
   ${If} $7 != -1
     IntOp $8 $7 & 0x410
     ${If} $8 != 0x10
       MessageBox MB_OK|MB_ICONSTOP "Setup will not use this location because it is not an ordinary directory:$\r$\n${Path}" /SD IDOK
-      SetErrorLevel 1
+      SetErrorLevel ${Failure}
       Abort
     ${EndIf}
   ${EndIf}
 !macroend
 
-!macro RequireProfile
-  !insertmacro CheckDirectory "$LOCALAPPDATA"
+!macro RequireProfile Invalid Missing
+  !insertmacro CheckDirectory "$LOCALAPPDATA" ${Invalid}
   ${If} $7 = -1
     MessageBox MB_OK|MB_ICONSTOP "This account's local application directory is not available." /SD IDOK
-    SetErrorLevel 1
+    SetErrorLevel ${Missing}
     Abort
   ${EndIf}
 !macroend
 
-!macro EnterSetup
+!macro EnterSetup Unavailable Busy
   System::Call 'kernel32::SetLastError(i 0)'
   System::Call 'kernel32::CreateMutexW(p0,i0,w "Local\${IDENTITY}.Setup") p .r0 ?e'
   Pop $1
   ${If} $0 = 0
-  ${OrIf} $1 = 183
+    MessageBox MB_OK|MB_ICONSTOP "Setup could not acquire its exclusive installation lock." /SD IDOK
+    SetErrorLevel ${Unavailable}
+    Abort
+  ${ElseIf} $1 = 183
     MessageBox MB_OK|MB_ICONSTOP "Another ${PRODUCT} installer or uninstaller is already running." /SD IDOK
-    SetErrorLevel 1
+    SetErrorLevel ${Busy}
     Abort
   ${EndIf}
   StrCpy $SetupMutex $0
@@ -130,33 +137,37 @@ Var SetupMutex
 Function .onInit
   SetShellVarContext current
   ${IfNot} ${AtLeastWin10}
-  ${OrIfNot} ${IsNativeAMD64}
     MessageBox MB_OK|MB_ICONSTOP "${PRODUCT} requires Windows 10 or later on an x64 PC." /SD IDOK
-    SetErrorLevel 1
+    SetErrorLevel 20
+    Abort
+  ${EndIf}
+  ${IfNot} ${IsNativeAMD64}
+    MessageBox MB_OK|MB_ICONSTOP "${PRODUCT} requires Windows 10 or later on an x64 PC." /SD IDOK
+    SetErrorLevel 21
     Abort
   ${EndIf}
   SetRegView 64
-  !insertmacro RequireProfile
-  !insertmacro EnterSetup
+  !insertmacro RequireProfile 22 23
+  !insertmacro EnterSetup 24 25
   StrCpy $INSTDIR "$LOCALAPPDATA\Programs\FreeHand\${APP_TITLE} Rust"
-  !insertmacro CheckDirectory "$LOCALAPPDATA\Programs"
-  !insertmacro CheckDirectory "$LOCALAPPDATA\Programs\FreeHand"
-  !insertmacro CheckDirectory "$INSTDIR"
+  !insertmacro CheckDirectory "$LOCALAPPDATA\Programs" 26
+  !insertmacro CheckDirectory "$LOCALAPPDATA\Programs\FreeHand" 27
+  !insertmacro CheckDirectory "$INSTDIR" 28
   ${If} $7 != -1
     MessageBox MB_OK|MB_ICONSTOP "Install folder already exists:$\r$\n$INSTDIR$\r$\n$\r$\nUninstall the existing ${PRODUCT} from Settings first, or move any unrelated files out of that folder yourself. Setup will not overwrite it." /SD IDOK
-    SetErrorLevel 1
+    SetErrorLevel 29
     Abort
   ${EndIf}
   ClearErrors
   EnumRegValue $0 HKCU "${UNINSTALL_KEY}" 0
   ${If} $0 != ""
     MessageBox MB_OK|MB_ICONSTOP "An existing ${PRODUCT} registration was found. Uninstall it from Settings before proceeding." /SD IDOK
-    SetErrorLevel 1
+    SetErrorLevel 30
     Abort
   ${EndIf}
   IfFileExists "$SMPROGRAMS\${MENU_LINK}" 0 +4
     MessageBox MB_OK|MB_ICONSTOP "A Start menu shortcut with the same name already exists. Setup will not overwrite it." /SD IDOK
-    SetErrorLevel 1
+    SetErrorLevel 31
     Abort
 FunctionEnd
 
@@ -165,17 +176,17 @@ Function .onGUIEnd
 FunctionEnd
 
 Section "Install ${PRODUCT}"
-  !insertmacro CheckDirectory "$LOCALAPPDATA\Programs"
-  !insertmacro CheckDirectory "$LOCALAPPDATA\Programs\FreeHand"
+  !insertmacro CheckDirectory "$LOCALAPPDATA\Programs" 26
+  !insertmacro CheckDirectory "$LOCALAPPDATA\Programs\FreeHand" 27
   ClearErrors
   CreateDirectory "$LOCALAPPDATA\Programs\FreeHand"
-  IfErrors failed_to_create
-  !insertmacro CheckDirectory "$LOCALAPPDATA\Programs"
-  !insertmacro CheckDirectory "$LOCALAPPDATA\Programs\FreeHand"
+  IfErrors failed_parent
+  !insertmacro CheckDirectory "$LOCALAPPDATA\Programs" 26
+  !insertmacro CheckDirectory "$LOCALAPPDATA\Programs\FreeHand" 27
   ; Unlike regular CreateDirectory, this fails if the package folder appeared
   ; between the preflight and the user's confirmation.
   System::Call 'kernel32::CreateDirectoryW(w "$INSTDIR",p0) i .r0'
-  StrCmp $0 0 failed_to_create
+  StrCmp $0 0 failed_edition
 
   ClearErrors
   SetOutPath "$INSTDIR"
@@ -205,16 +216,32 @@ Section "Install ${PRODUCT}"
   ; Open the CLI from the user's directory, not the install folder.
   ClearErrors
   SetOutPath "$PROFILE"
-  IfFileExists "$SMPROGRAMS\${MENU_LINK}" failed_registration
+  IfFileExists "$SMPROGRAMS\${MENU_LINK}" late_shortcut
   CreateShortcut "$SMPROGRAMS\${MENU_LINK}" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0 SW_SHOWNORMAL "" "FreeHand ${PRODUCT}"
   IfErrors failed_shortcut
   Goto installed
 
+failed_parent:
+  StrCpy $SetupFailure 32
+  Goto failed_to_create
+failed_edition:
+  StrCpy $SetupFailure 33
+  Goto failed_to_create
 failed_shortcut:
+  StrCpy $SetupFailure 37
   Delete "$SMPROGRAMS\${MENU_LINK}"
+  Goto rollback_registration
+late_shortcut:
+  StrCpy $SetupFailure 36
+  Goto rollback_registration
 failed_registration:
+  StrCpy $SetupFailure 35
+rollback_registration:
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
+  Goto rollback_payload
 failed_files:
+  StrCpy $SetupFailure 34
+rollback_payload:
   SetOutPath "$TEMP"
   Delete "$INSTDIR\${APP_EXE}"
   Delete "$INSTDIR\Uninstall.exe"
@@ -222,7 +249,7 @@ failed_files:
   RMDir "$INSTDIR"
 failed_to_create:
   MessageBox MB_OK|MB_ICONSTOP "${PRODUCT} could not be installed. Close any running copy and check that your account can write to the installation folder." /SD IDOK
-  SetErrorLevel 1
+  SetErrorLevel $SetupFailure
   Abort
 installed:
 SectionEnd
@@ -230,13 +257,13 @@ SectionEnd
 Function un.onInit
   SetShellVarContext current
   SetRegView 64
-  !insertmacro RequireProfile
+  !insertmacro RequireProfile 1 1
   ; The uninstaller launcher supplies this path to its temporary worker.
   ; Never delete files if an alternate /_? path or registry entry is supplied.
   StrCmp "$INSTDIR" "$LOCALAPPDATA\Programs\FreeHand\${APP_TITLE} Rust" 0 unexpected_location
-  !insertmacro CheckDirectory "$LOCALAPPDATA\Programs"
-  !insertmacro CheckDirectory "$LOCALAPPDATA\Programs\FreeHand"
-  !insertmacro CheckDirectory "$INSTDIR"
+  !insertmacro CheckDirectory "$LOCALAPPDATA\Programs" 1
+  !insertmacro CheckDirectory "$LOCALAPPDATA\Programs\FreeHand" 1
+  !insertmacro CheckDirectory "$INSTDIR" 1
   ${If} $7 = -1
     Goto unexpected_location
   ${EndIf}
@@ -256,11 +283,11 @@ Function un.onGUIEnd
 FunctionEnd
 
 Section "Uninstall"
-  !insertmacro EnterSetup
-  !insertmacro RequireProfile
-  !insertmacro CheckDirectory "$LOCALAPPDATA\Programs"
-  !insertmacro CheckDirectory "$LOCALAPPDATA\Programs\FreeHand"
-  !insertmacro CheckDirectory "$INSTDIR"
+  !insertmacro EnterSetup 1 1
+  !insertmacro RequireProfile 1 1
+  !insertmacro CheckDirectory "$LOCALAPPDATA\Programs" 1
+  !insertmacro CheckDirectory "$LOCALAPPDATA\Programs\FreeHand" 1
+  !insertmacro CheckDirectory "$INSTDIR" 1
   SetOutPath "$TEMP"
   IfFileExists "$INSTDIR\${APP_EXE}" 0 removed_app
   ClearErrors
