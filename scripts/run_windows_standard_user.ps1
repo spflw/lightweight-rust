@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory)][string]$Binary,
     [Parameter(Mandatory)][string]$Setup,
     [Parameter(Mandatory)][string]$Bash,
+    [Parameter(Mandatory)][string]$Python,
     [Parameter(Mandatory)][string]$Payload
 )
 Set-StrictMode -Version Latest
@@ -55,16 +56,14 @@ function Restrict-Folder([string]$Path, [string]$Grant) {
 
 try {
     if (Test-Path -LiteralPath $root) { throw 'Probe path already exists.' }
-    $stage = 'locate-pinned-test-python'
-    $python = [IO.Path]::GetFullPath((Get-Command python.exe -CommandType Application).Source)
-    if (-not [IO.File]::Exists($python)) { throw 'The test Python executable is unavailable.' }
-    $knownBash = (Resolve-Path -LiteralPath $Bash).Path
     $bytes = [Security.Cryptography.RandomNumberGenerator]::GetBytes(32)
     try {
         # Never pass the temporary account password through a command or log.
         $password = ConvertTo-SecureString (([Convert]::ToBase64String($bytes)) + '!9FreeHand') -AsPlainText -Force
     } finally { [Array]::Clear($bytes, 0, $bytes.Length) }
+    $stage = 'create-disposable-account'
     $user = New-LocalUser -Name $name -Password $password -AccountExpires (Get-Date).AddHours(1) -Description 'Disposable offline FreeHand CI probe'
+    $stage = 'verify-disposable-users-membership'
     $sid = $user.SID.Value
     $usersGroup = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
     if (-not (Get-LocalGroupMember -SID $usersGroup | Where-Object { $_.SID -eq $user.SID })) {
@@ -95,7 +94,7 @@ try {
     }
     $expectedNotices | ConvertTo-Json -Compress | Set-Content -LiteralPath $noticePath -Encoding ascii
 
-    $stage = 'launch-unprivileged-profile'
+    $stage = 'configure-unprivileged-profile'
     $start = [System.Diagnostics.ProcessStartInfo]::new()
     $start.FileName = Join-Path $PSHOME 'pwsh.exe'
     $start.WorkingDirectory = $scratch
@@ -118,10 +117,11 @@ try {
     $start.Environment['NO_PROXY'] = '127.0.0.1,localhost'
     $start.Environment['PYTHONUTF8'] = '1'
     foreach ($arg in @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', (Join-Path $scripts 'rust_standard_probe.ps1'),
-                       '-Edition', $Edition, '-Binary', $original, '-Setup', $installer, '-Bash', $knownBash,
-                       '-Python', $python, '-Scratch', $scratch, '-Notices', $noticePath, '-ExpectedSid', $sid)) {
+                       '-Edition', $Edition, '-Binary', $original, '-Setup', $installer, '-Bash', $Bash,
+                       '-Python', $Python, '-Scratch', $scratch, '-Notices', $noticePath, '-ExpectedSid', $sid)) {
         $start.ArgumentList.Add($arg)
     }
+    $stage = 'launch-unprivileged-profile'
     $child = [System.Diagnostics.Process]::Start($start)
     $stage = 'run-bounded-offline-probe'
     # Never retain or print raw child output, temporary identities or paths.

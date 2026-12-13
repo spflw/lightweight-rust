@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)][string]$Binary,
     [Parameter(Mandatory)][string]$CargoLog,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [Parameter(Mandatory)][string]$Bash
+    [Parameter(Mandatory)][AllowEmptyString()][string]$Bash,
+    [Parameter(Mandatory)][AllowEmptyString()][string]$Python
 )
 
 Set-StrictMode -Version Latest
@@ -16,7 +17,6 @@ if (-not $IsWindows -or [System.Runtime.InteropServices.RuntimeInformation]::OSA
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $sourceExe = (Resolve-Path -LiteralPath $Binary).Path
 $buildLog = (Resolve-Path -LiteralPath $CargoLog).Path
-$gitBash = (Resolve-Path -LiteralPath $Bash).Path
 $out = (Resolve-Path -LiteralPath $OutputDirectory).Path
 $manifest = Join-Path $root 'rust/Cargo.toml'
 $edition = $Edition.ToLowerInvariant()
@@ -30,8 +30,30 @@ if (-not (Test-Path -LiteralPath $checksumFile -PathType Leaf)) {
     throw 'Expected portable executable checksums before setup packaging.'
 }
 
-$buildVersion = & python -I -B -c "import sys,tomllib; print(tomllib.load(open(sys.argv[1], 'rb'))['workspace']['package']['version'])" $manifest
-if ($LASTEXITCODE -ne 0 -or $buildVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'Could not read the Rust app version.' }
+function Select-FixtureExecutable([string]$FilePath, [string]$ExpectedName, [string]$Stage) {
+    try {
+        if ([string]::IsNullOrWhiteSpace($FilePath) -or -not [IO.Path]::IsPathFullyQualified($FilePath)) {
+            throw 'Expected an absolute native tool path.'
+        }
+        $exactPath = [IO.Path]::GetFullPath($FilePath)
+        if ([IO.Path]::GetFileName($exactPath) -ine $ExpectedName -or -not [IO.File]::Exists($exactPath)) {
+            throw 'The expected native tool was not found.'
+        }
+        return $exactPath
+    } catch { throw ('Windows installer fixture failed: ' + $Stage) }
+}
+
+# The pinned setup-python action reports the absolute executable. Do not select
+# from PATH: Get-Command with -CommandType can return an array of candidates.
+$testPython = Select-FixtureExecutable $Python 'python.exe' 'select-pinned-test-python'
+$gitBash = Select-FixtureExecutable $Bash 'bash.exe' 'locate-git-bash'
+try {
+    $readVersion = 'import sys, struct, tomllib; assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3, 13, 17) and struct.calcsize("P") == 8; print(tomllib.load(open(sys.argv[1], "rb"))["workspace"]["package"]["version"])'
+    $buildVersion = & $testPython -I -B -c $readVersion $manifest 2>$null
+    if ($LASTEXITCODE -ne 0 -or $buildVersion -isnot [string] -or $buildVersion -notmatch '^\d+\.\d+\.\d+$') {
+        throw 'Could not bootstrap the pinned interpreter and read the Rust app version.'
+    }
+} catch { throw 'Windows installer fixture failed: bootstrap-pinned-test-python' }
 
 function Get-Sha256([string]$Path) {
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -109,8 +131,10 @@ try {
     # Use the exact compiler-artifact records and the full license texts in
     # their upstream source packages, including nested vendored notices.
     $noticePath = Join-Path $payload 'RUST-THIRD-PARTY-NOTICES.txt'
-    & python -I -B (Join-Path $PSScriptRoot 'collect-rust-notices.py') --cargo-log $buildLog --binary $sourceExe --workspace (Join-Path $root 'rust') --out $noticePath
-    if ($LASTEXITCODE -ne 0) { throw 'Could not collect full Rust dependency notices.' }
+    try {
+        & $testPython -I -B (Join-Path $PSScriptRoot 'collect-rust-notices.py') --cargo-log $buildLog --binary $sourceExe --workspace (Join-Path $root 'rust') --out $noticePath 2>$null
+        if ($LASTEXITCODE -ne 0) { throw 'Notice collector returned a failure.' }
+    } catch { throw 'Could not collect full Rust dependency notices.' }
     $sysroot = & rustc --print sysroot
     if ($LASTEXITCODE -ne 0 -or -not $sysroot) { throw 'Could not locate the Rust build toolchain.' }
     $stdCopyright = Join-Path $sysroot 'share/doc/rust/COPYRIGHT-library.html'
@@ -147,7 +171,7 @@ try {
 
     # Both the standalone binary and the installed copy run under a genuine,
     # separate standard Users account. The elevated build never runs the CLI.
-    & (Join-Path $PSScriptRoot 'run_windows_standard_user.ps1') -Edition $edition -Binary $sourceExe -Setup $setup -Bash $gitBash -Payload $payload
+    & (Join-Path $PSScriptRoot 'run_windows_standard_user.ps1') -Edition $edition -Binary $sourceExe -Setup $setup -Bash $gitBash -Python $testPython -Payload $payload
 
     # Move setup into the Actions artifact only after native verification.
     Copy-Item -LiteralPath $setup -Destination $dest

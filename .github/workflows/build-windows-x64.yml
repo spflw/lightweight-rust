@@ -16,6 +16,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        id: pinned-python
         with:
           python-version: '3.13.17'
           architecture: x64
@@ -43,12 +44,14 @@ jobs:
           "$digest  $filename" | Set-Content -Encoding ascii (Join-Path $dir 'SHA256SUMS.txt')
       - name: Verify the executable and installer as a real Windows standard user
         shell: pwsh
+        env:
+          FREEHAND_CI_PYTHON: ${{ steps.pinned-python.outputs.python-path }}
         run: |
           $bin = Join-Path $PWD 'rust/target/x86_64-pc-windows-msvc/release/lightweight.exe'
           $records = Join-Path $env:RUNNER_TEMP 'rust-lightweight-cargo-artifacts.jsonl'
-          $bash = Join-Path $env:ProgramFiles 'Git/bin/bash.exe'
+          $bash = if ($env:ProgramFiles) { "$env:ProgramFiles\Git\bin\bash.exe" } else { "" }
           $dir = Join-Path $env:RUNNER_TEMP 'netcrawler-lightweight-rust-windows-x64'
-          & (Join-Path $PWD 'scripts/build-and-smoke-installer.ps1') -Edition lightweight -Binary $bin -CargoLog $records -Bash $bash -OutputDirectory $dir
+          & (Join-Path $PWD 'scripts/build-and-smoke-installer.ps1') -Edition lightweight -Binary $bin -CargoLog $records -Bash $bash -Python ([string]$env:FREEHAND_CI_PYTHON) -OutputDirectory $dir
       - name: Retain the checked build in this run only (no release)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
