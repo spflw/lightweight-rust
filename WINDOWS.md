@@ -1,14 +1,38 @@
-# Windows x64 status
+# Windows x64
 
-This is an unpublished source export. A cross-compiled PE file is not proof of running on a native Windows
-machine. The manual Actions job targeted at Windows Server 2022 x64 has not been run as part of this export.
+## Download and run
 
-The companion `lightweight-rust-windows-x64.exe` was cross-built on macOS with Rust 1.98.1, MinGW and the
-`x86_64-pc-windows-gnu` target. Its PE32+ AMD64 console header, SHA-256 and imported Windows system libraries
-were checked. It is unsigned and has not been executed on native Windows. The workflow below instead builds
-with Microsoft's native linker and checks the actual app on its Windows runner.
+Download [lightweight-rust-v1.0.0-windows-x64.exe](https://github.com/spflw/lightweight-rust/releases/download/v1.0.0/lightweight-rust-v1.0.0-windows-x64.exe) from the [official v1.0.0 release](https://github.com/spflw/lightweight-rust/releases/tag/v1.0.0).
+This is an unsigned native x64 console app, not Setup. You do not need Rust or Python to run it.
 
-On native Windows x64, with stable Rust, x64 CPython 3.13 and Git for Windows installed:
+- Install the [Microsoft Visual C++ v14 Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/) if it is not already present.
+- Shell tools use Bash from [Git for Windows](https://gitforwindows.org/), not the System32/WSL Bash shim.
+  If Git is installed outside the standard directories, set `FREEHAND_BASH` to its absolute
+  `bin\bash.exe` path.
+
+If Windows or your organization's policy blocks the unsigned file, do not bypass the block
+or disable SmartScreen.
+
+Open PowerShell in the download folder:
+
+```powershell
+.\lightweight-rust-v1.0.0-windows-x64.exe --version
+.\lightweight-rust-v1.0.0-windows-x64.exe
+```
+
+## What was tested
+
+The [native Windows Server 2022 x64 run](https://github.com/spflw/lightweight-rust/actions/runs/49046419033) tested the MSVC build as a
+standard user: version output, a loopback test provider, a Git Bash command, and resuming
+the same session. The published executable matches the tested build. This smoke does not
+verify the full-screen console UI, job cancellation, private-home ACL edge cases, or live sign-in.
+
+The separate PowerShell installer is not published.
+
+## Build and smoke-test from source
+
+On native Windows x64, install stable Rust, the MSVC C++ build tools and Windows SDK,
+x64 CPython 3.13 (for the smoke test), and Git for Windows:
 
 ```powershell
 rustup target add x86_64-pc-windows-msvc
@@ -19,11 +43,9 @@ python -I -B scripts/smoke-cli.py --edition lightweight --expect-pe --exe $exe -
 ```
 
 The smoke uses a temporary application home, an explicit Bash path, and a loopback-only fake provider.
-No account, API key, browser sign-in, or external provider is needed. The workflow retains an unsigned
-artifact and its SHA-256 only after the gate succeeds; it has no release or upload-to-registry step.
+No account, API key, browser sign-in, or external provider is needed. The
+[portable build workflow](.github/workflows/build-windows-standalone-x64.yml) retains its checked
+artifact and checksum; it does not publish a release.
 
-Use Git for Windows Bash, not the Windows System32/WSL Bash shim. If it is installed outside the standard
-Git directories, set `FREEHAND_BASH` to the absolute path ending in `bin\bash.exe`. Git-based `/diff`
-and `/undo` snapshots and ACP stdio are disabled on Windows. Hooks must be Windows-compatible programs.
-The full-screen console UI, job cancellation, private-home ACL behavior, and live sign-in still need
-validation on a real Windows machine.
+Git-based `/diff` and `/undo` snapshots and ACP stdio are disabled on Windows.
+Hooks must be Windows-compatible programs.
