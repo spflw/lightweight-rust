@@ -18,6 +18,51 @@ function Refuse([scriptblock] $Run, [string] $Pattern) {
     throw 'Missing expected refusal.'
 }
 
+function Confirm-BoundedVersionOutput(
+    [IO.Stream] $Out, [IO.Stream] $Err, [string] $Expected, [Diagnostics.Stopwatch] $Clock, [int] $Timeout
+) {
+    if ($Expected -cnotmatch '\A(?:darkmode|lightweight) 1\.0\.0\z') {
+        throw 'Invalid expected version fixture.'
+    }
+    # Drain both pipes concurrently. At most 64 bytes plus one overflow
+    # sentinel byte are read per pipe, even if a process never exits.
+    $limit = 64
+    $pipes = @(
+        [pscustomobject] @{ Stream = $Out; Data = [byte[]]::new($limit + 1); Count = 0; Pending = $null; Ended = $false },
+        [pscustomobject] @{ Stream = $Err; Data = [byte[]]::new($limit + 1); Count = 0; Pending = $null; Ended = $false }
+    )
+    foreach ($pipe in $pipes) {
+        if ($Clock.ElapsedMilliseconds -ge $Timeout) { throw 'Version output deadline.' }
+        $pipe.Pending = $pipe.Stream.ReadAsync($pipe.Data, 0, $pipe.Data.Length)
+    }
+    while ($true) {
+        $ready = @($pipes | Where-Object { -not $_.Ended })
+        if ($ready.Count -eq 0) { break }
+        $remaining = $Timeout - $Clock.ElapsedMilliseconds
+        if ($remaining -le 0) { throw 'Version output deadline.' }
+        $tasks = [Threading.Tasks.Task[]] @($ready | ForEach-Object { $_.Pending })
+        $which = [Threading.Tasks.Task]::WaitAny($tasks, [int] $remaining)
+        if ($which -lt 0) { throw 'Version output deadline.' }
+        $pipe = $ready[$which]
+        $got = $pipe.Pending.GetAwaiter().GetResult()
+        if ($got -eq 0) { $pipe.Ended = $true; continue }
+        $pipe.Count += $got
+        if ($pipe.Count -gt $limit) { throw 'Version output exceeded its bound.' }
+        $pipe.Pending = $pipe.Stream.ReadAsync($pipe.Data, $pipe.Count, $pipe.Data.Length - $pipe.Count)
+    }
+    if ($pipes[1].Count -ne 0) { throw 'Unexpected version stderr.' }
+    $ascii = [Text.Encoding]::ASCII.GetBytes($Expected)
+    $outPipe = $pipes[0]
+    if (($outPipe.Count -ne ($ascii.Length + 1) -and $outPipe.Count -ne ($ascii.Length + 2)) -or
+        $outPipe.Data[$outPipe.Count - 1] -ne 10 -or
+        ($outPipe.Count -eq ($ascii.Length + 2) -and $outPipe.Data[$ascii.Length] -ne 13)) {
+        throw 'Unexpected version stdout.'
+    }
+    for ($i = 0; $i -lt $ascii.Length; $i++) {
+        if ($outPipe.Data[$i] -ne $ascii[$i]) { throw 'Unexpected version stdout.' }
+    }
+}
+
 function Run-PrivateProcess([string] $Program, [string[]] $Argv, [int] $Timeout = 105000, [switch] $ReadVersion) {
     $spec = [Diagnostics.ProcessStartInfo]::new()
     $spec.FileName = $Program
@@ -30,20 +75,32 @@ function Run-PrivateProcess([string] $Program, [string[]] $Argv, [int] $Timeout 
         if ($_ -match '["\x00\r\n]') { throw 'Unexpected fixture argument.' }
         if ($_ -match '\s' -or $_ -eq '') { '"' + ($_ -replace '(\\+)$', '$1$1') + '"' } else { $_ }
     }) -join ' '
+    if ($ReadVersion) {
+        # The pinned live binary receives only system/profile values and its
+        # own synthetic state path. This is not a network-egress restriction.
+        Must ($Mode -ceq 'public' -and $HostMode -ceq 'ps7' -and $Argv.Count -eq 1 -and $Argv[0] -ceq '--version')
+        $spec.EnvironmentVariables.Clear()
+        foreach ($key in @('SystemRoot','SystemDrive','WINDIR','USERPROFILE','APPDATA','LOCALAPPDATA','TEMP','TMP')) {
+            $value = [Environment]::GetEnvironmentVariable($key)
+            if ($value) { $spec.EnvironmentVariables[$key] = $value }
+        }
+        $spec.EnvironmentVariables['PATH'] = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)) 'System32'
+        $spec.EnvironmentVariables['FREEHAND_HOME'] = $appHome
+        $spec.EnvironmentVariables[($Edition.ToUpperInvariant() + '_HOME')] = $appHome
+    }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
     $process = [Diagnostics.Process]::Start($spec)
     try {
         $process.StandardInput.Close()
         if ($ReadVersion) {
-            # Only for the already byte-verified, exact executable and --version.
-            # No output is persisted or returned to the runner.
-            $stdout = $process.StandardOutput.ReadToEndAsync()
-        } else { $stdout = $process.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null, 4096) }
-        $stderr = $process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null, 4096)
-        Must ($process.WaitForExit($Timeout))
-        Must ($stdout.Wait(5000) -and $stderr.Wait(5000))
-        if ($ReadVersion) {
-            $versionText = $stdout.GetAwaiter().GetResult()
-            Must ($versionText.Length -le 512 -and $versionText -match '(?im)\b1\.0\.0\b')
+            Confirm-BoundedVersionOutput $process.StandardOutput.BaseStream $process.StandardError.BaseStream "$Edition 1.0.0" $clock $Timeout
+            $remaining = $Timeout - $clock.ElapsedMilliseconds
+            if ($remaining -le 0 -or -not $process.WaitForExit([int] $remaining)) { throw 'Version process deadline.' }
+        } else {
+            $stdout = $process.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null, 4096)
+            $stderr = $process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null, 4096)
+            Must ($process.WaitForExit($Timeout))
+            Must ($stdout.Wait(5000) -and $stderr.Wait(5000))
         }
         return $process.ExitCode
     } finally {
@@ -467,13 +524,22 @@ try {
     $timestamp = [IO.File]::GetLastWriteTimeUtc($program)
     $read = [IO.File]::Open($program, 'Open', 'Read', 'Read')
     try {
-        if ($Mode -ceq 'public') { Must ((Run-PrivateProcess $hostPath ($appArgs + '-Yes') 120000) -eq 0) }
+        if ($Mode -ceq 'public') { Must ((Run-PrivateProcess $hostPath ($appArgs + @('-Version',$tag,'-Yes')) 120000) -eq 0) }
         else { $fixture = New-SyntheticClient $tag; & $entry 6>$null; Must ($fixture.Calls -eq 2) }
     }
     finally { $read.Dispose() }
     Must ([IO.Directory]::GetDirectories([IO.Path]::Combine($folder,'generations')).Count -eq 1 -and
           [IO.File]::GetLastWriteTimeUtc($program) -eq $timestamp)
     Assert-ExactFile $program $firstBinary
+
+    if ($Mode -ceq 'public') {
+        # Online smoke stops after exact --version, no-op update and state checks.
+        $phase = 65
+        Must ([IO.File]::ReadAllText($sessionMarker) -ceq '{"synthetic":"keep session"}' -and
+              [IO.File]::ReadAllText($settingsMarker) -ceq '{"synthetic":"keep settings"}' -and
+              [IO.File]::ReadAllText($otherMarker) -ceq 'protected other edition sentinel')
+        exit 0
+    }
 
     $phase = 86
     $badAcl = Join-Path $Scratch 'unsafe-acl'

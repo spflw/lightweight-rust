@@ -13,6 +13,11 @@ if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hos
     $PSVersionTable.PSVersion.Major -lt 7) {
     throw 'Only the reviewed GitHub-hosted Windows x64 Rust diagnostic may create this account.'
 }
+if ($Mode -ceq 'public' -and ($HostMode -cne 'ps7' -or
+    $env:GITHUB_REF -cne 'refs/heads/windows-raw-v5-public-check' -or
+    $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch')) {
+    throw 'Only the reviewed exact ref may run the native PowerShell 7 public smoke.'
+}
 $phases = @{
     51 = 'ordinary-token-and-bound-profile'
     52 = 'frozen-probe-input-and-helper'

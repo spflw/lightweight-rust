@@ -1,9 +1,9 @@
-name: Diagnostic native raw Rust lightweight Windows helper v5 (fixtures only)
+name: Diagnostic native raw Rust lightweight Windows helper v5 (bounded public PS7 smoke only)
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: Fixed diagnostic fixture version; not a publish request
+        description: Fixed release version for this diagnostic only; not a publish request
         required: true
         default: '1.0.0'
         type: string
@@ -13,18 +13,15 @@ permissions:
 
 jobs:
   diagnostic:
-    if: github.repository == 'spflw/lightweight-rust' && github.ref == 'refs/heads/windows-raw-v5-fixture-check' && inputs.version == '1.0.0'
+    if: github.repository == 'spflw/lightweight-rust' && github.ref == 'refs/heads/windows-raw-v5-public-check' && inputs.version == '1.0.0'
     runs-on: windows-2022
     timeout-minutes: 14
-    strategy:
-      fail-fast: false
-      matrix:
-        host_mode: [ps51, ps7]
+    name: diagnostic (ps7-public)
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - name: Native fixture test in a disposable local standard-user profile
+      - name: Exact public PS7 smoke in a disposable local standard-user profile
         shell: pwsh
         run: |
-          & './scripts/raw-v5-diagnostic/run-raw-v5-standard-user.ps1' -Edition 'lightweight' -HostMode '${{ matrix.host_mode }}' -Mode 'fixture'
+          & './scripts/raw-v5-diagnostic/run-raw-v5-standard-user.ps1' -Edition 'lightweight' -HostMode 'ps7' -Mode 'public'
