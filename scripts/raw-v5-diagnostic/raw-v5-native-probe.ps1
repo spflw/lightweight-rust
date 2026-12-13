@@ -141,6 +141,39 @@ namespace FreeHand.Fixture {
     return [int] (1000 + 100 * $whoMedium + 10 * $elevation + $integrity)
 }
 
+# Replays only read operations after an unclassified denial on the legacy fixture.
+# These observations cannot substitute for or satisfy the real helper's guard.
+function Get-LegacyLocalPathDiagnostic([string] $Location) {
+    try {
+        $roots = [Collections.Generic.Stack[string]]::new()
+        $part = [IO.DirectoryInfo]::new($Location)
+        $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($Location))
+        if ($drive.DriveType -ne [IO.DriveType]::Fixed -or $drive.DriveFormat -cne 'NTFS') { return 80 }
+        while ($null -ne $part) { $roots.Push($part.FullName); $part = $part.Parent }
+    } catch { return 80 }
+    foreach ($ancestor in $roots) {
+        try { Assert-PlainDirectory $ancestor } catch { return 81 }
+        try { $acl = Microsoft.PowerShell.Security\Get-Acl -LiteralPath $ancestor }
+        catch {
+            # Legacy .NET Framework exposes this directly, without PowerShell's provider.
+            # It is a read-only comparator, not an installer fallback.
+            try {
+                $sections = [Security.AccessControl.AccessControlSections] 'Owner, Access'
+                $nativeAcl = [IO.Directory]::GetAccessControl($ancestor, $sections)
+                $native = [Security.AccessControl.RawSecurityDescriptor]::new($nativeAcl.GetSecurityDescriptorBinaryForm(), 0)
+                if ($null -ne $native.Owner -and $null -ne $native.DiscretionaryAcl) { return 82 }
+            } catch { }
+            return 83
+        }
+        try {
+            $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier])
+            $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
+            if ($null -eq $owner -or $null -eq $descriptor.DiscretionaryAcl) { return 84 }
+        } catch { return 84 }
+    }
+    return 85
+}
+
 function Assert-ExactFile([string] $Path, $Pin) {
     $file = [IO.FileInfo]::new($Path)
     Must ($file.Exists -and $file.Length -eq $Pin.size)
@@ -291,6 +324,7 @@ try {
                 $message -ceq 'Installation requires LocalAppData on a fixed NTFS volume.' -or
                 $message.StartsWith('Refusing a linked or reparse path:', [StringComparison]::Ordinal) -or
                 $message.StartsWith('Not an ordinary directory:', [StringComparison]::Ordinal)) { $phase = 73 }
+        elseif ($Mode -ceq 'fixture' -and $HostMode -ceq 'ps51') { $phase = Get-LegacyLocalPathDiagnostic $local }
         throw
     }
     $phase = 74
@@ -441,26 +475,31 @@ try {
           [IO.File]::GetLastWriteTimeUtc($program) -eq $timestamp)
     Assert-ExactFile $program $firstBinary
 
-    $phase = 60
+    $phase = 86
     $badAcl = Join-Path $Scratch 'unsafe-acl'
     New-PrivateInstallDirectory $badAcl $sid
     $acl = Get-Acl -LiteralPath $badAcl
     $builtinUsers = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
     $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($builtinUsers,'ReadAndExecute','Allow'))
     Set-Acl -LiteralPath $badAcl -AclObject $acl
+    $phase = 87
     Refuse { Assert-ManagedObject $badAcl $sid -Directory } 'shared|unknown'
+    $phase = 88
     $pathTest = Join-Path $Scratch 'synthetic-path-test'
     New-PrivateInstallDirectory $pathTest $sid
     $sourceFile = Join-Path $pathTest 'file.txt'
     Write-NewText $sourceFile 'temporary data only'
     $hardlink = Join-Path $pathTest 'linked.txt'
     [void] (New-Item -ItemType HardLink -Path $hardlink -Target $sourceFile)
+    $phase = 89
     try {
         Refuse { $tryOpen = Open-ManagedFile $sourceFile $sid; $tryOpen.Dispose() } 'linked|nonregular'
     } finally { [IO.File]::Delete($hardlink) }
+    $phase = 90
     $j = Join-Path $Scratch 'synthetic-junction'
     $cmd = Join-Path $systemRoot 'System32\cmd.exe'
     Must ((Run-PrivateProcess $cmd @('/d','/c','mklink','/J',$j,$pathTest) 15000) -eq 0)
+    $phase = 91
     try { Refuse { Get-PlainAttributes $j } 'reparse' } finally { [IO.Directory]::Delete($j, $false) }
 
     # Reuse the exact v5 entry statements and real native path/lock/ADS/swap
