@@ -55,6 +55,65 @@ function Run-PrivateProcess([string] $Program, [string[]] $Argv, [int] $Timeout 
     }
 }
 
+# This diagnostic is read-only and runs only after the actual helper rejects a fixture token.
+function Get-RefusedFixtureTokenCode {
+    $whoMedium = 0
+    try {
+        $windows = [Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)
+        $whoami = Join-Path $windows 'System32\whoami.exe'
+        $groups = & $whoami /groups /fo csv /nh 2>$null | Out-String
+        if ($LASTEXITCODE -eq 0 -and $groups -cmatch '"S-1-16-8192"') { $whoMedium = 1 }
+    } catch { }
+    $elevation = 0; $integrity = 0; $id = $null; $buf = [IntPtr]::Zero
+    try {
+        $type = [FreeHand.Install.RawV5]
+        $flags = [Reflection.BindingFlags]'Static, NonPublic'
+        $query = $type.GetMethod('GetTokenInformation', $flags)
+        $count = $type.GetMethod('GetSidSubAuthorityCount', $flags)
+        $sub = $type.GetMethod('GetSidSubAuthority', $flags)
+        $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+        $buf = [Runtime.InteropServices.Marshal]::AllocHGlobal(256)
+        try {
+            [object[]] $argsElevation = @($id.Token, [int]20, $buf, [int]256, [int]0)
+            if (-not [bool] $query.Invoke($null, $argsElevation)) { $elevation = 1 }
+            elseif ([int] $argsElevation[4] -ne 4) { $elevation = 2 }
+            elseif ([Runtime.InteropServices.Marshal]::ReadInt32($buf) -ne 0) { $elevation = 3 }
+            else { $elevation = 4 }
+        } catch { }
+        try {
+            [object[]] $argsIntegrity = @($id.Token, [int]25, $buf, [int]256, [int]0)
+            if (-not [bool] $query.Invoke($null, $argsIntegrity)) { $integrity = 1 }
+            else {
+                $integrity = 2
+                $used = [int] $argsIntegrity[4]
+                if ($used -ge 16 -and $used -le 256) {
+                    $sid = [Runtime.InteropServices.Marshal]::ReadIntPtr($buf)
+                    $first = $buf.ToInt64(); $end = $first + $used; $at = $sid.ToInt64()
+                    # Never dereference a diagnostically unexpected address.
+                    if ($at -ge $first -and $at + 8 -le $end) {
+                        [IntPtr] $countAt = $count.Invoke($null, @($sid))
+                        if ($countAt.ToInt64() -eq $at + 1) {
+                            $n = [int] [Runtime.InteropServices.Marshal]::ReadByte($countAt)
+                            if ($n -gt 0 -and $n -le 15 -and $at + 8 + 4 * $n -le $end) {
+                                [IntPtr] $ridAt = $sub.Invoke($null, @($sid, [uint32] ($n - 1)))
+                                if ($ridAt.ToInt64() -eq $at + 8 + 4 * ($n - 1)) {
+                                    if ([Runtime.InteropServices.Marshal]::ReadInt32($ridAt) -eq 0x2000) { $integrity = 4 }
+                                    else { $integrity = 3 }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } catch { }
+    } catch { }
+    finally {
+        if ($buf -ne [IntPtr]::Zero) { [Runtime.InteropServices.Marshal]::FreeHGlobal($buf) }
+        if ($id) { $id.Dispose() }
+    }
+    return [int] (1000 + 100 * $whoMedium + 10 * $elevation + $integrity)
+}
+
 function Assert-ExactFile([string] $Path, $Pin) {
     $file = [IO.FileInfo]::new($Path)
     Must ($file.Exists -and $file.Length -eq $Pin.size)
@@ -186,7 +245,10 @@ try {
         if ($message.StartsWith('Unable to verify native Windows architecture;', [StringComparison]::Ordinal) -or
             $message.StartsWith('Unsupported native Windows architecture ', [StringComparison]::Ordinal) -or
             $message.StartsWith('This helper requires native Windows x64', [StringComparison]::Ordinal)) { $phase = 67 }
-        elseif ($message -ceq 'Open a normal, non-administrator PowerShell window. This helper installs only for the current user.') { $phase = 68 }
+        elseif ($message -ceq 'Open a normal, non-administrator PowerShell window. This helper installs only for the current user.') {
+            $phase = 68
+            if ($Mode -ceq 'fixture') { $phase = Get-RefusedFixtureTokenCode }
+        }
         throw
     }
     $phase = 69
