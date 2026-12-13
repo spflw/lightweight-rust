@@ -12,11 +12,11 @@ Apple Silicon (macOS 11+) or x86_64 Linux (glibc 2.39+). To install, you need
 curl and Python 3.9+; the installed CLI does not need system Python.
 
 ```sh
-curl -q -fsS --proto '=https' --tlsv1.2 'https://raw.githubusercontent.com/spflw/lightweight-rust/9673a4637f93dfdce1b7b5a295a9600a1c691bae/install.sh' | sh
+curl -fsSL https://raw.githubusercontent.com/spflw/lightweight-rust/main/install.sh | sh
 ```
 
-This runs the [pinned installer](https://github.com/spflw/lightweight-rust/blob/9673a4637f93dfdce1b7b5a295a9600a1c691bae/install.sh) directly. A saved copy can be verified
-against SHA-256 `f377406c97d88d946c15b8c1fb719bbd08fcf1d8f9b9e1ab59c4d7594058ff85` and used to uninstall.
+The command follows `main`. For manual verification, use the
+[pinned installer](https://github.com/spflw/lightweight-rust/blob/9673a4637f93dfdce1b7b5a295a9600a1c691bae/install.sh) (SHA-256: `f377406c97d88d946c15b8c1fb719bbd08fcf1d8f9b9e1ab59c4d7594058ff85`).
 
 Rerun the same command to update lightweight-rust. It installs the latest stable standalone
 executable and its verified license/notices without changing other tools, shell settings,
