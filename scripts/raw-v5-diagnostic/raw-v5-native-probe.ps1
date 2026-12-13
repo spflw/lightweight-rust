@@ -178,10 +178,33 @@ try {
     Must ([IO.File]::Exists($hostPath))
     Must ((Run-PrivateProcess $hostPath @('-NoLogo','-NoProfile','-NonInteractive','-File',$helper,'-Yes') 15000) -eq 1)
 
-    $phase = 53
-    $sid = Initialize-WindowsInstaller
+    # On error only the fixed phase code reaches the parent. Never log the exception.
+    $phase = 66
+    try { $sid = Initialize-WindowsInstaller }
+    catch {
+        $message = [string] $_.Exception.Message
+        if ($message.StartsWith('Unable to verify native Windows architecture;', [StringComparison]::Ordinal) -or
+            $message.StartsWith('Unsupported native Windows architecture ', [StringComparison]::Ordinal) -or
+            $message.StartsWith('This helper requires native Windows x64', [StringComparison]::Ordinal)) { $phase = 67 }
+        elseif ($message -ceq 'Open a normal, non-administrator PowerShell window. This helper installs only for the current user.') { $phase = 68 }
+        throw
+    }
+    $phase = 69
     Must ($sid -ceq $ExpectedSid)
-    $localCheck = Get-LocalInstallRoot $sid
+    $phase = 70
+    try { $localCheck = Get-LocalInstallRoot $sid }
+    catch {
+        $message = [string] $_.Exception.Message
+        if ($message -ceq 'LocalAppData or an ancestor has an unexpected owner or no protective ACL.') { $phase = 71 }
+        elseif ($message -ceq 'LocalAppData has an unsupported access rule.' -or
+                $message -ceq 'An unexpected principal can modify or replace a LocalAppData ancestor.') { $phase = 72 }
+        elseif ($message -ceq 'The Windows LocalAppData known folder is not a local drive path.' -or
+                $message -ceq 'Installation requires LocalAppData on a fixed NTFS volume.' -or
+                $message.StartsWith('Refusing a linked or reparse path:', [StringComparison]::Ordinal) -or
+                $message.StartsWith('Not an ordinary directory:', [StringComparison]::Ordinal)) { $phase = 73 }
+        throw
+    }
+    $phase = 74
     Must ([string]::Equals($localCheck, $local, [StringComparison]::OrdinalIgnoreCase))
     $repo = "$Edition-rust"
     $project = "https://github.com/spflw/$repo"
@@ -195,9 +218,11 @@ try {
     Must (-not [IO.Directory]::Exists($folder))
     $other = if ($Edition -ceq 'darkmode') { 'lightweight' } else { 'darkmode' }
     $otherFolder = [IO.Path]::Combine($local, "FreeHand-Portable-$other-rust-windows-x64")
+    $phase = 75
     New-PrivateInstallDirectory $otherFolder $sid
     $otherMarker = Join-Path $otherFolder 'unrelated.txt'
     Write-NewText $otherMarker 'protected other edition sentinel'
+    $phase = 76
     $appHome = Join-Path $Scratch 'app-data-fixture'
     [void] [IO.Directory]::CreateDirectory([IO.Path]::Combine($appHome, 'sessions', 'test-session'))
     $sessionMarker = [IO.Path]::Combine($appHome, 'sessions', 'test-session', 'session.json')

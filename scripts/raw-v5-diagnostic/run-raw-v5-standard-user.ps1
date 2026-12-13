@@ -29,6 +29,17 @@ $phases = @{
     63 = 'native-synthetic-upgrade'
     64 = 'explicit-and-latest-downgrade-refused'
     65 = 'owned-data-and-other-edition-preserved'
+    66 = 'native-init-or-type-compile'
+    67 = 'native-platform-or-machine'
+    68 = 'native-medium-unelevated-token'
+    69 = 'native-token-sid-match'
+    70 = 'native-localappdata-check'
+    71 = 'native-localappdata-owner-or-null-dacl'
+    72 = 'native-localappdata-unsafe-or-unsupported-ace'
+    73 = 'native-localappdata-volume-or-directory-type'
+    74 = 'native-profile-path-match-and-target-absent'
+    75 = 'native-private-other-edition-fixture'
+    76 = 'native-private-scratch-fixture'
 }
 $stage = 'prepare-disposable-runner'
 $nonce = [Guid]::NewGuid().ToString('N')
