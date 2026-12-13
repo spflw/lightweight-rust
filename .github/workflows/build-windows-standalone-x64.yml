@@ -1,9 +1,9 @@
-name: Build and verify Rust Lightweight portable Windows x64
+name: Diagnostic native raw Rust lightweight Windows helper v5 (fixtures only)
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: Exact app version to package (without the v prefix)
+        description: Fixed diagnostic fixture version; not a publish request
         required: true
         default: '1.0.0'
         type: string
@@ -12,50 +12,19 @@ permissions:
   contents: read
 
 jobs:
-  package:
+  diagnostic:
+    if: github.repository == 'spflw/lightweight-rust' && github.ref == 'refs/heads/windows-raw-v5-fixture-check' && inputs.version == '1.0.0'
     runs-on: windows-2022
-    timeout-minutes: 30
-    env:
-      CARGO_BUILD_JOBS: '2'
-      RUSTUP_TOOLCHAIN: '1.98.1'
-      APP_EDITION: lightweight
-      RUST_TARGET: x86_64-pc-windows-msvc
-      RELEASE_VERSION: ${{ inputs.version }}
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        host_mode: [ps51, ps7]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
-        id: pinned-python
-        with:
-          python-version: '3.13.17'
-          architecture: x64
-          check-latest: false
-      - name: Build the locked native CLI and retain its exact Cargo records
+      - name: Native fixture test in a disposable local standard-user profile
         shell: pwsh
         run: |
-          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rust-docs --target $env:RUST_TARGET
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          rustup run $env:RUSTUP_TOOLCHAIN cargo fetch --manifest-path rust/Cargo.toml --locked --target $env:RUST_TARGET
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $records = Join-Path $env:RUNNER_TEMP 'rust-portable-cargo-artifacts.jsonl'
-          rustup run $env:RUSTUP_TOOLCHAIN cargo build --manifest-path rust/Cargo.toml --release --locked --offline --target $env:RUST_TARGET --bin $env:APP_EDITION --message-format=json-render-diagnostics |
-            Set-Content -LiteralPath $records -Encoding utf8 -ErrorAction Stop
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Verify the archived CLI as a Windows standard user
-        shell: pwsh
-        env:
-          FREEHAND_CI_PYTHON: ${{ steps.pinned-python.outputs.python-path }}
-        run: |
-          $bin = Join-Path $PWD "rust/target/$env:RUST_TARGET/release/$env:APP_EDITION.exe"
-          $records = Join-Path $env:RUNNER_TEMP 'rust-portable-cargo-artifacts.jsonl'
-          $bash = Join-Path $env:ProgramFiles 'Git/bin/bash.exe'
-          $dir = Join-Path $env:RUNNER_TEMP 'rust-portable-windows'
-          & (Join-Path $PWD 'scripts/package-windows-standalone.ps1') -Edition $env:APP_EDITION -Version $env:RELEASE_VERSION -Binary $bin -CargoLog $records -Python ([string]$env:FREEHAND_CI_PYTHON) -Bash $bash -OutputDirectory $dir
-      - name: Retain the checked portable archive (no setup or release)
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: netcrawler-lightweight-rust-portable-windows-x64
-          path: ${{ runner.temp }}/rust-portable-windows/
-          if-no-files-found: error
-          retention-days: 7
+          & './scripts/raw-v5-diagnostic/run-raw-v5-standard-user.ps1' -Edition 'lightweight' -HostMode '${{ matrix.host_mode }}' -Mode 'fixture'

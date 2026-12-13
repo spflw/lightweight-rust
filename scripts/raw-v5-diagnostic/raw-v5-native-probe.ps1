@@ -1,0 +1,394 @@
+# Diagnostic only. Raw subprocess output is never written to a log or artifact.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][ValidateSet('darkmode','lightweight')][string] $Edition,
+    [Parameter(Mandatory)][ValidateSet('ps51','ps7')][string] $HostMode,
+    [Parameter(Mandatory)][ValidateSet('fixture','public')][string] $Mode,
+    [Parameter(Mandatory)][string] $Scratch,
+    [Parameter(Mandatory)][string] $ExpectedSid,
+    [Parameter(Mandatory)][string] $ExpectedName
+)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$phase = 51
+$utf8 = [Text.UTF8Encoding]::new($false, $true)
+function Must([bool] $Value) { if (-not $Value) { throw 'Diagnostic assertion failed.' } }
+function Refuse([scriptblock] $Run, [string] $Pattern) {
+    try { & $Run | Out-Null } catch { Must ($_.Exception.Message -match $Pattern); return }
+    throw 'Missing expected refusal.'
+}
+
+function Run-PrivateProcess([string] $Program, [string[]] $Argv, [int] $Timeout = 105000, [switch] $ReadVersion) {
+    $spec = [Diagnostics.ProcessStartInfo]::new()
+    $spec.FileName = $Program
+    $spec.WorkingDirectory = $Scratch
+    $spec.UseShellExecute = $false
+    $spec.RedirectStandardOutput = $true
+    $spec.RedirectStandardError = $true
+    $spec.RedirectStandardInput = $true
+    $spec.Arguments = ($Argv | ForEach-Object {
+        if ($_ -match '["\x00\r\n]') { throw 'Unexpected fixture argument.' }
+        if ($_ -match '\s' -or $_ -eq '') { '"' + ($_ -replace '(\\+)$', '$1$1') + '"' } else { $_ }
+    }) -join ' '
+    $process = [Diagnostics.Process]::Start($spec)
+    try {
+        $process.StandardInput.Close()
+        if ($ReadVersion) {
+            # Only for the already byte-verified, exact executable and --version.
+            # No output is persisted or returned to the runner.
+            $stdout = $process.StandardOutput.ReadToEndAsync()
+        } else { $stdout = $process.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null, 4096) }
+        $stderr = $process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null, 4096)
+        Must ($process.WaitForExit($Timeout))
+        Must ($stdout.Wait(5000) -and $stderr.Wait(5000))
+        if ($ReadVersion) {
+            $versionText = $stdout.GetAwaiter().GetResult()
+            Must ($versionText.Length -le 512 -and $versionText -match '(?im)\b1\.0\.0\b')
+        }
+        return $process.ExitCode
+    } finally {
+        if (-not $process.HasExited) {
+            if ($PSVersionTable.PSVersion.Major -ge 7) { $process.Kill($true) } else { $process.Kill() }
+            [void] $process.WaitForExit(10000)
+        }
+        $process.Dispose()
+    }
+}
+
+function Assert-ExactFile([string] $Path, $Pin) {
+    $file = [IO.FileInfo]::new($Path)
+    Must ($file.Exists -and $file.Length -eq $Pin.size)
+    Must ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $Pin.sha256)
+}
+function Assert-InternetZone([string] $Path, [string] $Url) {
+    $zone = Get-Content -LiteralPath $Path -Stream 'Zone.Identifier' -Raw
+    Must ($zone -match '(?m)^ZoneId=3\r?$' -and
+          $zone -match ('(?m)^HostUrl=' + [regex]::Escape($Url) + '\r?$'))
+}
+
+# In-memory HTTP stand-ins supply inert header bytes only. No second executable
+# is run and no synthetic request can reach the filesystem or public network.
+function Synthetic-Reply([byte[]] $Bytes) {
+    $r = [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]::OK)
+    $r.Content = [Net.Http.ByteArrayContent]::new($Bytes)
+    return $r
+}
+function Bytes-Pin([byte[]] $Bytes) {
+    $m = [IO.MemoryStream]::new($Bytes)
+    try { return @{ size = $Bytes.Length; sha256 = (Get-Sha256 $m) } } finally { $m.Dispose() }
+}
+function Synthetic-Asset([string] $Tag, [string] $Name, [byte[]] $Bytes) {
+    $pair = Bytes-Pin $Bytes
+    return @{
+        name = $Name; state = 'uploaded'; size = $pair.size; digest = "sha256:$($pair.sha256)";
+        browser_download_url = "$project/releases/download/$Tag/$Name"
+    }
+}
+function New-SyntheticClient([string] $Tag) {
+    $fixture = [pscustomobject] @{ Queue = [Collections.Queue]::new(); Calls = 0; BinaryPin = $null; LicensePin = $null; NoticePin = $null }
+    $exe = [byte[]]::new(512)
+    # Valid architecture/console header for the helper's format guard, but
+    # zero sections/entry point: there is no executable program here.
+    [BitConverter]::GetBytes([uint16]0x5a4d).CopyTo($exe, 0)
+    [BitConverter]::GetBytes([uint32]64).CopyTo($exe, 60)
+    [BitConverter]::GetBytes([uint32]0x4550).CopyTo($exe, 64)
+    [BitConverter]::GetBytes([uint16]0x8664).CopyTo($exe, 68)
+    [BitConverter]::GetBytes([uint16]240).CopyTo($exe, 84)
+    [BitConverter]::GetBytes([uint16]2).CopyTo($exe, 86)
+    [BitConverter]::GetBytes([uint16]0x20b).CopyTo($exe, 88)
+    [BitConverter]::GetBytes([uint16]3).CopyTo($exe, 156)
+    $exe[300] = [byte] ((Convert-StableVersion $Tag).Build % 255)
+    $license = $utf8.GetBytes('synthetic diagnostic license')
+    $notice = $utf8.GetBytes('synthetic diagnostic notices')
+    $names = @("$edition-rust-$Tag-windows-x64.exe", $licenseName, $noticeName)
+    $fixture.BinaryPin = Bytes-Pin $exe
+    $fixture.LicensePin = Bytes-Pin $license
+    $fixture.NoticePin = Bytes-Pin $notice
+    $files = @{ LICENSE = $fixture.LicensePin }
+    $files[$noticeName] = $fixture.NoticePin
+    $body = @{ tag = $Tag; commit = ('f' * 40); files = $files } | ConvertTo-Json -Depth 4 -Compress
+    $fakeSha = 'e' * 40
+    $meta = @{ id = 102; url = "$apiBase/releases/102"; html_url = "$project/releases/tag/$Tag"; tag_name = $Tag;
+               draft = $false; prerelease = $false; target_commitish = $fakeSha;
+               assets = @((Synthetic-Asset $Tag $names[0] $exe)); body = "<!-- netcrawler-release-notices-v1 $body -->" }
+    $ref = @{ ref = "refs/tags/$Tag"; object = @{type = 'commit'; sha = $fakeSha} }
+    foreach ($bytes in @(,($utf8.GetBytes(($meta | ConvertTo-Json -Depth 6 -Compress))) +
+                         ,($utf8.GetBytes(($ref | ConvertTo-Json -Depth 6 -Compress))) +
+                         ,$exe + ,$license + ,$notice)) {
+        $fixture.Queue.Enqueue((Synthetic-Reply $bytes))
+    }
+    $fixture | Add-Member -MemberType ScriptMethod Dispose -Value {
+        while ($this.Queue.Count -gt 0) { $this.Queue.Dequeue().Dispose() }
+    }
+    return $fixture | Add-Member -PassThru -MemberType ScriptMethod SendAsync -Value {
+        param($request, $option, $token)
+        $this.Calls++
+        if ($this.Queue.Count -eq 0) { throw 'Unexpected synthetic request.' }
+        $task = [Threading.Tasks.TaskCompletionSource[Net.Http.HttpResponseMessage]]::new()
+        $task.SetResult([Net.Http.HttpResponseMessage] $this.Queue.Dequeue())
+        return $task.Task
+    }
+}
+
+try {
+    Must ([Environment]::Is64BitProcess -and
+          (($HostMode -ceq 'ps51' -and $PSVersionTable.PSVersion.Major -eq 5 -and $PSVersionTable.PSVersion.Minor -eq 1) -or
+           ($HostMode -ceq 'ps7' -and $PSVersionTable.PSVersion.Major -ge 7)))
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+        Must ($identity.User.Value -ceq $ExpectedSid -and $identity.Name.EndsWith("\$ExpectedName", [StringComparison]::OrdinalIgnoreCase) -and
+              $ExpectedName -cmatch '^fhraw[0-9a-f]{10}$' -and -not $identity.IsSystem -and
+              -not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
+    } finally { $identity.Dispose() }
+    foreach ($name in @('GH_TOKEN','GITHUB_TOKEN','GITHUB_ACTIONS','RUNNER_TEMP','OPENAI_API_KEY','HTTPS_PROXY','HTTP_PROXY')) {
+        Must ([string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($name)))
+    }
+    $profileDir = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
+    $local = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    Must (([IO.Path]::GetFileName($profileDir)).StartsWith($ExpectedName, [StringComparison]::OrdinalIgnoreCase) -and
+          [string]::Equals($local, [IO.Path]::Combine($profileDir, 'AppData', 'Local'), [StringComparison]::OrdinalIgnoreCase) -and
+          [IO.Directory]::Exists($local))
+    [Environment]::SetEnvironmentVariable('USERPROFILE', $profileDir)
+    [Environment]::SetEnvironmentVariable('LOCALAPPDATA', $local)
+    [Environment]::SetEnvironmentVariable('APPDATA', [Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData))
+
+    $phase = 52
+    $allPins = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'raw-v5-release-pins.json') -Raw | ConvertFrom-Json
+    $pins = $allPins.$Edition
+    $tag = $allPins.tag
+    Must ($tag -ceq 'v1.0.0' -and $pins.commit -cmatch '^[0-9a-f]{40}$')
+    $helper = Join-Path $PSScriptRoot 'install.ps1'
+    Must ((Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $pins.helperSha256)
+    $source = $utf8.GetString([IO.File]::ReadAllBytes($helper))
+    $tokens = $null; $errors = $null
+    $ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref] $tokens, [ref] $errors)
+    Must ($errors.Count -eq 0)
+    foreach ($statement in $ast.EndBlock.Statements) {
+        if ($statement -is [Management.Automation.Language.FunctionDefinitionAst]) { . ([scriptblock]::Create($statement.Extent.Text)) }
+    }
+    $inactiveLine = '$reviewedWindowsFloor = ' + "''"
+    Must (([regex]::Matches($source, [regex]::Escape($inactiveLine))).Count -eq 1)
+    $activeLine = '$reviewedWindowsFloor = ' + "'$tag'"
+    $activeScript = Join-Path $Scratch 'raw-v5-activated-fixture.ps1'
+    Write-NewText $activeScript ($source.Replace($inactiveLine, $activeLine))
+    $systemRoot = [Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)
+    $hostPath = if ($HostMode -ceq 'ps51') { Join-Path $PSHOME 'powershell.exe' } else { Join-Path $PSHOME 'pwsh.exe' }
+    $appArgs = @('-NoLogo','-NoProfile','-NonInteractive','-File',$activeScript)
+    Must ([IO.File]::Exists($hostPath))
+    Must ((Run-PrivateProcess $hostPath @('-NoLogo','-NoProfile','-NonInteractive','-File',$helper,'-Yes') 15000) -eq 1)
+
+    $phase = 53
+    $sid = Initialize-WindowsInstaller
+    Must ($sid -ceq $ExpectedSid)
+    $localCheck = Get-LocalInstallRoot $sid
+    Must ([string]::Equals($localCheck, $local, [StringComparison]::OrdinalIgnoreCase))
+    $repo = "$Edition-rust"
+    $project = "https://github.com/spflw/$repo"
+    $apiBase = "https://api.github.com/repos/spflw/$repo"
+    $downloadBase = "$project/releases/download/$tag"
+    $licenseName = 'LICENSE'; $noticeName = 'THIRD-PARTY-NOTICES-windows-x64.txt'; $exeName = "$Edition.exe"
+    $vcPage = 'https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/'
+    $gitPage = 'https://gitforwindows.org/'
+    $folder = [IO.Path]::Combine($local, "FreeHand-Portable-$Edition-rust-windows-x64")
+    $program = Join-Path $folder $exeName
+    Must (-not [IO.Directory]::Exists($folder))
+    $other = if ($Edition -ceq 'darkmode') { 'lightweight' } else { 'darkmode' }
+    $otherFolder = [IO.Path]::Combine($local, "FreeHand-Portable-$other-rust-windows-x64")
+    New-PrivateInstallDirectory $otherFolder $sid
+    $otherMarker = Join-Path $otherFolder 'unrelated.txt'
+    Write-NewText $otherMarker 'protected other edition sentinel'
+    $appHome = Join-Path $Scratch 'app-data-fixture'
+    [void] [IO.Directory]::CreateDirectory([IO.Path]::Combine($appHome, 'sessions', 'test-session'))
+    $sessionMarker = [IO.Path]::Combine($appHome, 'sessions', 'test-session', 'session.json')
+    $settingsMarker = Join-Path $appHome 'settings.json'
+    Write-NewText $sessionMarker '{"synthetic":"keep session"}'
+    Write-NewText $settingsMarker '{"synthetic":"keep settings"}'
+    [Environment]::SetEnvironmentVariable(($Edition.ToUpperInvariant() + '_HOME'), $appHome)
+    [Environment]::SetEnvironmentVariable('FREEHAND_HOME', $appHome)
+
+    $phase = 54
+    Add-Type -AssemblyName System.Net.Http
+    $receipts = New-ReleaseReceipts $tag
+    $legalCommit = $pins.docsCommit
+    $tagCommit = $pins.commit
+    if ($Mode -ceq 'public') {
+        Must ($legalCommit -cmatch '^[0-9a-f]{40}$')
+        $expected = @($pins.binary,$pins.license,$pins.notice)
+        $client = New-ReleaseClient
+        try {
+            $rel = Read-ReleaseJson $client "$apiBase/releases/tags/$tag"
+            $latest = Read-ReleaseJson $client "$apiBase/releases/latest"
+            Must ((Confirm-StableRelease $rel $tag) -ceq $tag -and (Confirm-StableRelease $latest $tag) -ceq $tag -and
+                  $rel.id -eq $pins.releaseId -and $latest.id -eq $pins.releaseId -and
+                  (Get-ReleaseTagCommit $client $tag) -ceq $tagCommit)
+            foreach ($target in @($rel,$latest)) {
+                $asset = Get-ReleaseAsset $target $receipts[0].Name $receipts[0].Maximum
+                Must ($null -ne $asset -and $asset.size -eq $expected[0].size -and $asset.digest -ceq ('sha256:' + $expected[0].sha256))
+                $legal = Get-PublishedNotices $target.body $tag
+                Must ($legal.Commit -ceq $legalCommit)
+                for ($i = 1; $i -lt $receipts.Count; $i++) {
+                    $file = $legal.Files[$receipts[$i].Name]
+                    Must ($file.Size -eq $expected[$i].size -and $file.Sha256 -ceq $expected[$i].sha256)
+                }
+            }
+            $rawRoot = "https://raw.githubusercontent.com/spflw/$repo/$legalCommit"
+            $docsUrls = @("$rawRoot/LICENSE", "$rawRoot/release-notices/$tag/$noticeName")
+            for ($i = 0; $i -lt $docsUrls.Count; $i++) {
+                $buffer = [IO.MemoryStream]::new()
+                try {
+                    $p = $expected[$i + 1]
+                    Receive-ReleaseFile $client $docsUrls[$i] $buffer $receipts[$i + 1].Maximum $p.size -Documentation
+                    $buffer.Position = 0
+                    Must ((Get-Sha256 $buffer) -ceq $p.sha256)
+                } finally { $buffer.Dispose() }
+            }
+        } finally { $client.Dispose() }
+    } else {
+        $tagCommit = 'e' * 40
+        $legalCommit = 'f' * 40
+    }
+    $entry = [scriptblock]::Create("param([string] `$Version)`n" + ($ast.EndBlock.Statements[-1].Body.Statements.Extent.Text -join "`n"))
+    $reviewedWindowsFloor = $tag
+    $PrintTarget = $false; $Yes = $true
+    $pretendNew = 'v1.0.1'
+    if ($Mode -ceq 'fixture') {
+        # The real native APIs are used even though the release is synthetic.
+        # Do not initialize a public client or launch a synthetic binary.
+        function New-ReleaseClient { return $fixture }
+    }
+    $rawRoot = "https://raw.githubusercontent.com/spflw/$repo/$legalCommit"
+    $canonical = @("$downloadBase/$($receipts[0].Name)", "$rawRoot/LICENSE", "$rawRoot/release-notices/$tag/$noticeName")
+
+    $phase = 55
+    # Natural noninteractive refusal, followed by a contradictory unowned
+    # folder. Neither should create a managed program or alter that sentinel.
+    if ($Mode -ceq 'public') {
+        Must ((Run-PrivateProcess $hostPath ($appArgs + @('-Version',$tag)) 15000) -eq 1)
+    } else {
+        $fixture = New-SyntheticClient $tag
+        function Read-Host { return '' }
+        $Yes = $false
+        & $entry -Version $tag 6>$null
+        Must ($fixture.Calls -eq 0)
+        $Yes = $true
+    }
+    Must (-not [IO.Directory]::Exists($folder))
+    New-PrivateInstallDirectory $folder $sid
+    $sentinel = Join-Path $folder 'unowned.txt'
+    Write-NewText $sentinel 'do not alter'
+    if ($Mode -ceq 'public') {
+        Must ((Run-PrivateProcess $hostPath ($appArgs + @('-Version',$tag,'-Yes')) 15000) -eq 1)
+    } else {
+        $blocked = $false
+        try { & $entry -Version $tag 6>$null } catch { $blocked = $true }
+        Must ($blocked -and $fixture.Calls -eq 0)
+    }
+    Must ([IO.File]::ReadAllText($sentinel) -ceq 'do not alter' -and [IO.Directory]::GetFileSystemEntries($folder).Count -eq 1)
+    [IO.File]::Delete($sentinel)
+    [IO.Directory]::Delete($folder, $false)
+
+    $phase = 56
+    if ($Mode -ceq 'public') {
+        Must ((Run-PrivateProcess $hostPath ($appArgs + @('-Version',$tag,'-Yes')) 150000) -eq 0)
+    } else {
+        $fixture = New-SyntheticClient $tag
+        $expected = @($fixture.BinaryPin,$fixture.LicensePin,$fixture.NoticePin)
+        & $entry -Version $tag 6>$null
+        Must ($fixture.Calls -eq 5)
+    }
+    $firstBinary = $expected[0]
+
+    $phase = 57
+    $gen = [IO.Path]::Combine($folder, 'generations', $tag)
+    $record = Get-InstalledRelease $folder $sid
+    Must ($record.tag -ceq $tag -and $record.commit -ceq $tagCommit -and $record.docs_commit -ceq $legalCommit)
+    Assert-ExactFile $program $firstBinary
+    Assert-InternetZone $program $canonical[0]
+    Assert-ManagedObject $folder $sid -Directory
+    for ($i = 0; $i -lt $receipts.Count; $i++) {
+        $saved = Join-Path $gen $receipts[$i].LocalName
+        Assert-ExactFile $saved $expected[$i]
+        Assert-InternetZone $saved $canonical[$i]
+    }
+
+    $phase = 58
+    if ($Mode -ceq 'public') { Must ((Run-PrivateProcess $program @('--version') 25000 -ReadVersion) -eq 0) }
+
+    $phase = 59
+    $timestamp = [IO.File]::GetLastWriteTimeUtc($program)
+    $read = [IO.File]::Open($program, 'Open', 'Read', 'Read')
+    try {
+        if ($Mode -ceq 'public') { Must ((Run-PrivateProcess $hostPath ($appArgs + '-Yes') 120000) -eq 0) }
+        else { $fixture = New-SyntheticClient $tag; & $entry 6>$null; Must ($fixture.Calls -eq 2) }
+    }
+    finally { $read.Dispose() }
+    Must ([IO.Directory]::GetDirectories([IO.Path]::Combine($folder,'generations')).Count -eq 1 -and
+          [IO.File]::GetLastWriteTimeUtc($program) -eq $timestamp)
+    Assert-ExactFile $program $firstBinary
+
+    $phase = 60
+    $badAcl = Join-Path $Scratch 'unsafe-acl'
+    New-PrivateInstallDirectory $badAcl $sid
+    $acl = Get-Acl -LiteralPath $badAcl
+    $builtinUsers = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($builtinUsers,'ReadAndExecute','Allow'))
+    Set-Acl -LiteralPath $badAcl -AclObject $acl
+    Refuse { Assert-ManagedObject $badAcl $sid -Directory } 'shared|unknown'
+    $pathTest = Join-Path $Scratch 'synthetic-path-test'
+    New-PrivateInstallDirectory $pathTest $sid
+    $sourceFile = Join-Path $pathTest 'file.txt'
+    Write-NewText $sourceFile 'temporary data only'
+    $hardlink = Join-Path $pathTest 'linked.txt'
+    [void] (New-Item -ItemType HardLink -Path $hardlink -Target $sourceFile)
+    try {
+        Refuse { $tryOpen = Open-ManagedFile $sourceFile $sid; $tryOpen.Dispose() } 'linked|nonregular'
+    } finally { [IO.File]::Delete($hardlink) }
+    $j = Join-Path $Scratch 'synthetic-junction'
+    $cmd = Join-Path $systemRoot 'System32\cmd.exe'
+    Must ((Run-PrivateProcess $cmd @('/d','/c','mklink','/J',$j,$pathTest) 15000) -eq 0)
+    try { Refuse { Get-PlainAttributes $j } 'reparse' } finally { [IO.Directory]::Delete($j, $false) }
+
+    # Reuse the exact v5 entry statements and real native path/lock/ADS/swap
+    # functions. Only the HTTP client is substituted beyond the live phase.
+    function New-ReleaseClient { return $fixture }
+
+    $phase = 61
+    $fixture = New-SyntheticClient $pretendNew
+    $lock = [IO.File]::Open([IO.Path]::Combine($folder,'.update.lock'), 'Open', 'Read', 'None')
+    try { Refuse { & $entry -Version $pretendNew 6>$null } 'Cannot lock this owned install' }
+    finally { $lock.Dispose() }
+    Assert-ExactFile $program $firstBinary
+
+    $phase = 62
+    $fixture = New-SyntheticClient $pretendNew
+    $read = [IO.File]::Open($program, 'Open', 'Read', 'Read')
+    try { Refuse { & $entry -Version $pretendNew 6>$null } 'Could not safely replace the active' }
+    finally { $read.Dispose() }
+    Assert-ExactFile $program $firstBinary
+    Must ([IO.Directory]::Exists([IO.Path]::Combine($folder, 'generations', $pretendNew)))
+
+    $phase = 63
+    $fixture = New-SyntheticClient $pretendNew
+    & $entry -Version $pretendNew 6>$null
+    $new = Get-InstalledRelease $folder $sid
+    Must ($new.tag -ceq $pretendNew -and $fixture.Calls -eq 5 -and $new.rows[0].size -eq 512 -and
+          [IO.Directory]::GetDirectories([IO.Path]::Combine($folder,'generations')).Count -eq 2)
+    Assert-InternetZone $program "$project/releases/download/$pretendNew/$Edition-rust-$pretendNew-windows-x64.exe"
+    Assert-ExactFile (Join-Path $gen $exeName) $firstBinary
+
+    $phase = 64
+    $fixture = New-SyntheticClient $tag
+    Refuse { & $entry -Version $tag 6>$null } 'Refusing to downgrade'
+    Must ($fixture.Calls -eq 0)
+    Refuse { & $entry 6>$null } 'Refusing to downgrade'
+    Must ($fixture.Calls -eq 1 -and (Get-InstalledRelease $folder $sid).tag -ceq $pretendNew)
+
+    $phase = 65
+    Must ([IO.File]::ReadAllText($sessionMarker) -ceq '{"synthetic":"keep session"}' -and
+          [IO.File]::ReadAllText($settingsMarker) -ceq '{"synthetic":"keep settings"}' -and
+          [IO.File]::ReadAllText($otherMarker) -ceq 'protected other edition sentinel')
+    # No production cleanup or downgrade: all trial objects remain within the
+    # disposable standard profile until retirement of the VM.
+    exit 0
+} catch { exit $phase }

@@ -1,0 +1,39 @@
+{
+  "tag": "v1.0.0",
+  "darkmode": {
+    "releaseId": 479969461,
+    "commit": "15770036cac812d489b4ee255ad2765342929841",
+    "helperSha256": "c0e1738609ed3992aa9d56db55a017c0263790700b0033dc7bdd951b25808691",
+    "binary": {
+      "size": 12027392,
+      "sha256": "4bb0145ff463d07f879b7a2df702ff68a23277a82d2397ec599890d8d070a878"
+    },
+    "license": {
+      "size": 1074,
+      "sha256": "7df20dcdf9197e9945c14858d41c60f11b52b93e5b69e2b63416b874d598d322"
+    },
+    "notice": {
+      "size": 3055604,
+      "sha256": "742a5d45e13faeb0b1bd412983f3f09f2b7cb2c6c2d19775e4186f23bb289cf6"
+    },
+    "docsCommit": "2630b4cc123d36ab66dfbb2ba56c352e7ddc9d92"
+  },
+  "lightweight": {
+    "releaseId": 479970462,
+    "commit": "3c867ff76cfbcb28e38aab60bafb9611f1509256",
+    "helperSha256": "7959ae7c6076fefb218d75f8b211c447d08fb2d42b1c6122ab2ff0ecd8355084",
+    "binary": {
+      "size": 12027392,
+      "sha256": "5ee194d24d31b312c3208d839e1cb07d1c1ece0d9c0a9d04af6766dca5fd1992"
+    },
+    "license": {
+      "size": 1074,
+      "sha256": "7df20dcdf9197e9945c14858d41c60f11b52b93e5b69e2b63416b874d598d322"
+    },
+    "notice": {
+      "size": 3055619,
+      "sha256": "86cf9fa952685d6418a29f64820b219566b25c9cc1388977be5c5141ce4b6205"
+    },
+    "docsCommit": "d933f98ce2ae0e21648ff6533be7a7965e9b2b5f"
+  }
+}
